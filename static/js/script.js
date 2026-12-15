@@ -43,7 +43,82 @@
         );
     }
 
+    var THEME_STORAGE_KEY = "sat_theme";
+    var VALID_THEMES = ["system", "light", "dark"];
+
+    function getStoredTheme() {
+        try {
+            var stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+            if (VALID_THEMES.indexOf(stored) !== -1) {
+                return stored;
+            }
+        } catch (e) {}
+        return "system";
+    }
+
+    function saveTheme(pref) {
+        try {
+            window.localStorage.setItem(THEME_STORAGE_KEY, pref);
+        } catch (e) {}
+    }
+
+    function getSystemScheme() {
+        if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+            return "dark";
+        }
+        return "light";
+    }
+
+    function syncThemeButtons(pref) {
+        var buttons = document.querySelectorAll("[data-theme-option]");
+        buttons.forEach(function (btn) {
+            var opt = btn.getAttribute("data-theme-option");
+            var active = opt === pref;
+            btn.setAttribute("aria-pressed", active ? "true" : "false");
+            btn.classList.toggle("is-active", active);
+        });
+    }
+
+    function applyTheme(pref) {
+        var normalized = VALID_THEMES.indexOf(pref) !== -1 ? pref : "system";
+        var effective = normalized === "system" ? getSystemScheme() : normalized;
+        var root = document.documentElement;
+        root.setAttribute("data-theme-preference", normalized);
+        root.setAttribute("data-theme", effective);
+        root.style.colorScheme = effective;
+        syncThemeButtons(normalized);
+    }
+
     document.addEventListener("DOMContentLoaded", function () {
+        // Initialize and wire System / Light / Dark theme switching
+        applyTheme(getStoredTheme());
+
+        var themeButtons = document.querySelectorAll("[data-theme-option]");
+        themeButtons.forEach(function (btn) {
+            btn.addEventListener("click", function () {
+                var selected = btn.getAttribute("data-theme-option");
+                if (VALID_THEMES.indexOf(selected) === -1) {
+                    return;
+                }
+                saveTheme(selected);
+                applyTheme(selected);
+            });
+        });
+
+        if (window.matchMedia) {
+            var mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+            var handleSystemChange = function () {
+                if (getStoredTheme() === "system") {
+                    applyTheme("system");
+                }
+            };
+            if (typeof mediaQuery.addEventListener === "function") {
+                mediaQuery.addEventListener("change", handleSystemChange);
+            } else if (typeof mediaQuery.addListener === "function") {
+                mediaQuery.addListener(handleSystemChange);
+            }
+        }
+
         // Auto-dismiss flash messages after 5 seconds and wire close buttons
         var flashes = document.querySelectorAll(".flash");
         flashes.forEach(function (flash) {

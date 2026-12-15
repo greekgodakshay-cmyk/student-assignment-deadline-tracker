@@ -97,19 +97,27 @@
                         {% for s in subjects %}
                         <tr>
                             <td><strong>{{ s.subject_name }}</strong></td>
-                            <td>{{ s.subject_code or '—' }}</td>
-                            <td>{{ s.assignment_count }}</td>
-                            <td class="action-cell">
-                                <a href="{{ url_for('subjects', edit=s.id) }}" class="btn btn-outline btn-sm">Edit</a>
-                                <form
-                                    action="{{ url_for('delete_subject', subject_id=s.id) }}"
-                                    method="post"
-                                    class="inline-form"
-                                    data-confirm="Delete subject '{{ s.subject_name }}'?"
-                                >
-                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                    <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-                                </form>
+                            <td>
+                                {% if s.subject_code %}
+                                    <span class="subject-code-tag">{{ s.subject_code }}</span>
+                                {% else %}
+                                    <span class="muted">&mdash;</span>
+                                {% endif %}
+                            </td>
+                            <td class="tabular-num">{{ s.assignment_count }}</td>
+                            <td>
+                                <div class="action-cell">
+                                    <a href="{{ url_for('subjects', edit=s.id) }}" class="btn btn-outline btn-sm">Edit</a>
+                                    <form
+                                        action="{{ url_for('delete_subject', subject_id=s.id) }}"
+                                        method="post"
+                                        class="inline-form"
+                                        data-confirm="Delete subject '{{ s.subject_name }}'?"
+                                    >
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                        <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                                    </form>
+                                </div>
                             </td>
                         </tr>
                         {% endfor %}

@@ -5,7 +5,7 @@
 <div class="page-head">
     <div>
         <h1>Academic Dashboard</h1>
-        <p class="muted">Overview of your assignments, progress, and urgent deadlines as of {{ today_iso }}.</p>
+        <p class="muted">Coursework overview and active deadlines as of <span class="tabular-num">{{ today_iso }}</span>.</p>
     </div>
     <div class="page-actions">
         <a href="{{ url_for('add_assignment') }}" class="btn btn-primary">+ New Assignment</a>
@@ -14,39 +14,55 @@
 </div>
 
 <section class="stats-grid" aria-label="Assignment statistics">
-    <article class="stat-card">
+    <article class="stat-card stat-total">
         <span class="stat-label">Total Assignments</span>
-        <strong class="stat-value">{{ stats.total }}</strong>
+        <strong class="stat-value tabular-num">{{ stats.total }}</strong>
     </article>
     <article class="stat-card stat-pending">
         <span class="stat-label">Pending</span>
-        <strong class="stat-value">{{ stats.pending }}</strong>
+        <strong class="stat-value tabular-num">{{ stats.pending }}</strong>
     </article>
     <article class="stat-card stat-progress">
         <span class="stat-label">In Progress</span>
-        <strong class="stat-value">{{ stats.in_progress }}</strong>
+        <strong class="stat-value tabular-num">{{ stats.in_progress }}</strong>
     </article>
     <article class="stat-card stat-completed">
         <span class="stat-label">Completed</span>
-        <strong class="stat-value">{{ stats.completed }}</strong>
+        <strong class="stat-value tabular-num">{{ stats.completed }}</strong>
     </article>
-    <article class="stat-card stat-overdue">
+    <article class="stat-card stat-overdue {% if stats.overdue > 0 %}has-overdue{% endif %}">
         <span class="stat-label">Overdue</span>
-        <strong class="stat-value">{{ stats.overdue }}</strong>
+        <strong class="stat-value tabular-num">{{ stats.overdue }}</strong>
     </article>
 </section>
+
+{% if stats.total > 0 %}
+{% set completion_pct = ((stats.completed * 100) / stats.total) | round | int %}
+<section class="card completion-strip" aria-label="Completion progress">
+    <div class="completion-meta">
+        <span class="completion-label">Completion Progress</span>
+        <span class="completion-numbers tabular-num">{{ stats.completed }} of {{ stats.total }} completed ({{ completion_pct }}%)</span>
+    </div>
+    <div class="progress-track" role="progressbar" aria-valuenow="{{ completion_pct }}" aria-valuemin="0" aria-valuemax="100">
+        <div class="progress-fill" style="width: {{ completion_pct }}%;"></div>
+    </div>
+</section>
+{% endif %}
 
 {% if overdue_items %}
 <section class="card section-card overdue-alert-card">
     <div class="section-head">
-        <h2>Overdue Attention Needed</h2>
+        <div class="section-title-group">
+            <h2>Overdue Attention Needed</h2>
+            <span class="count-pill count-pill-danger tabular-num">{{ stats.overdue }} overdue</span>
+        </div>
         <a href="{{ url_for('deadlines') }}" class="text-link">View all deadlines &rarr;</a>
     </div>
     <div class="table-wrap">
         <table>
             <thead>
                 <tr>
-                    <th>Title</th>
+                    <th>Assignment</th>
                     <th>Subject</th>
                     <th>Due Date</th>
                     <th>Priority</th>
@@ -58,14 +74,16 @@
                 {% for item in overdue_items %}
                 <tr class="row-overdue">
                     <td>
-                        <a href="{{ url_for('edit_assignment', assignment_id=item.id) }}" class="table-title-link">{{ item.title }}</a>
-                        <span class="badge badge-overdue">Overdue</span>
+                        <div class="assignment-title-cell">
+                            <a href="{{ url_for('edit_assignment', assignment_id=item.id) }}" class="table-title-link">{{ item.title }}</a>
+                            <span class="badge badge-overdue">Overdue</span>
+                        </div>
                     </td>
                     <td>{{ item.subject_name }}</td>
-                    <td>{{ item.due_date }}</td>
+                    <td class="tabular-num overdue-text">{{ item.due_date }}</td>
                     <td><span class="badge badge-priority-{{ item.priority|lower }}">{{ item.priority }}</span></td>
                     <td><span class="badge badge-status-{{ item.status|lower|replace(' ', '-') }}">{{ item.status }}</span></td>
-                    <td class="overdue-text">{{ item.days_overdue }} day{{ 's' if item.days_overdue != 1 else '' }}</td>
+                    <td class="overdue-text tabular-num">{{ item.days_overdue }} day{{ 's' if item.days_overdue != 1 else '' }}</td>
                 </tr>
                 {% endfor %}
             </tbody>
@@ -76,7 +94,10 @@
 
 <section class="card section-card">
     <div class="section-head">
-        <h2>Upcoming Deadlines (Next 7 Days)</h2>
+        <div class="section-title-group">
+            <h2>Upcoming Deadlines (Next 7 Days)</h2>
+            <span class="count-pill tabular-num">{{ upcoming|length }}</span>
+        </div>
         <a href="{{ url_for('assignments') }}" class="text-link">All assignments &rarr;</a>
     </div>
 
@@ -85,7 +106,7 @@
             <table>
                 <thead>
                     <tr>
-                        <th>Title</th>
+                        <th>Assignment</th>
                         <th>Subject</th>
                         <th>Due Date</th>
                         <th>Time Left</th>
@@ -100,15 +121,20 @@
                         <td>
                             <a href="{{ url_for('edit_assignment', assignment_id=item.id) }}" class="table-title-link">{{ item.title }}</a>
                         </td>
-                        <td>{{ item.subject_name }}</td>
-                        <td>{{ item.due_date }}</td>
+                        <td>
+                            <span>{{ item.subject_name }}</span>
+                            {% if item.subject_code %}
+                                <span class="subject-code-tag">{{ item.subject_code }}</span>
+                            {% endif %}
+                        </td>
+                        <td class="tabular-num">{{ item.due_date }}</td>
                         <td>
                             {% if item.days_left == 0 %}
-                                <strong>Due today</strong>
+                                <span class="urgency-pill urgency-today">Due today</span>
                             {% elif item.days_left == 1 %}
-                                1 day left
+                                <span class="urgency-pill urgency-soon">1 day left</span>
                             {% else %}
-                                {{ item.days_left }} days left
+                                <span class="tabular-num">{{ item.days_left }} days left</span>
                             {% endif %}
                         </td>
                         <td><span class="badge badge-priority-{{ item.priority|lower }}">{{ item.priority }}</span></td>
@@ -132,7 +158,10 @@
             </table>
         </div>
     {% else %}
-        <p class="empty-state">No upcoming assignments due in the next 7 days.</p>
+        <div class="empty-state-block">
+            <p class="empty-state">No upcoming assignments due in the next 7 days.</p>
+            <a href="{{ url_for('add_assignment') }}" class="btn btn-outline btn-sm">Schedule an Assignment</a>
+        </div>
     {% endif %}
 </section>
 {% endblock %}

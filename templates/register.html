@@ -1,8 +1,38 @@
 {% extends "base.html" %}
 {% block title %}Register &mdash; Student Assignment Tracker{% endblock %}
+{% block body_class %}auth-page{% endblock %}
 
 {% block content %}
-<section class="auth-wrapper">
+<section class="auth-shell">
+    <div class="auth-showcase">
+        <div class="radar-stage" aria-hidden="true">
+            <svg class="radar-rings" viewBox="0 0 280 280" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <circle cx="140" cy="140" r="126" stroke="rgba(255, 255, 255, 0.08)" stroke-width="1" />
+                <circle cx="140" cy="140" r="94" stroke="rgba(255, 255, 255, 0.11)" stroke-width="1" stroke-dasharray="3 5" />
+                <circle cx="140" cy="140" r="64" stroke="rgba(201, 164, 76, 0.28)" stroke-width="1" />
+                <line x1="140" y1="14" x2="140" y2="266" stroke="rgba(255, 255, 255, 0.06)" stroke-width="1" />
+                <line x1="14" y1="140" x2="266" y2="140" stroke="rgba(255, 255, 255, 0.06)" stroke-width="1" />
+            </svg>
+            <div class="radar-sweep"></div>
+            <span class="radar-ping ping-1"></span>
+            <span class="radar-ping ping-2"></span>
+            <span class="radar-ping ping-3"></span>
+            <div class="radar-logo-core">
+                <img
+                    src="{{ url_for('static', filename='images/logo-radar-transparent.png', v='3') }}"
+                    alt="Student Assignment Tracker logo"
+                    class="radar-logo-img"
+                    width="84"
+                    height="84"
+                >
+            </div>
+        </div>
+        <div class="auth-showcase-copy">
+            <h2 class="auth-brand-heading">Assignment Tracker</h2>
+            <p class="auth-brand-sub">Organize coursework by subject, prioritize urgent work, and never miss a due date.</p>
+        </div>
+    </div>
+
     <div class="card auth-card">
         <div class="card-header">
             <h1>Create Student Account</h1>

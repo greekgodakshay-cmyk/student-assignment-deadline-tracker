@@ -3,31 +3,75 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{% block title %}Student Assignment &amp; Deadline Tracker{% endblock %}</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <title>{% block title %}Student Assignment Tracker{% endblock %}</title>
+    <script>
+    (function () {
+        var pref = "system";
+        try {
+            var stored = window.localStorage.getItem("sat_theme");
+            if (stored === "system" || stored === "light" || stored === "dark") {
+                pref = stored;
+            }
+        } catch (e) {}
+        var isDark = false;
+        try {
+            isDark = !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        } catch (e) {}
+        var effective = pref === "system" ? (isDark ? "dark" : "light") : pref;
+        var root = document.documentElement;
+        root.setAttribute("data-theme-preference", pref);
+        root.setAttribute("data-theme", effective);
+        root.style.colorScheme = effective;
+    })();
+    </script>
+    <link rel="icon" href="{{ url_for('static', filename='images/favicon.ico', v='3') }}" sizes="any">
+    <link rel="shortcut icon" href="{{ url_for('static', filename='images/favicon.ico', v='3') }}">
+    <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='images/favicon-32x32.png', v='3') }}">
+    <link rel="icon" type="image/png" sizes="16x16" href="{{ url_for('static', filename='images/favicon-16x16.png', v='3') }}">
+    <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='images/apple-touch-icon.png', v='3') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='3') }}">
 </head>
-<body>
+<body class="{% block body_class %}{% endblock %}">
     <header class="site-header">
         <div class="container header-inner">
             <a class="brand" href="{{ url_for('dashboard') if current_user else url_for('login') }}">
-                <span class="brand-mark" aria-hidden="true">AT</span>
-                <span>Assignment Tracker</span>
+                <span class="brand-mark">
+                    <img
+                        src="{{ url_for('static', filename='images/logo-radar-transparent.png', v='3') }}"
+                        alt="Student Assignment Tracker logo"
+                        class="brand-logo"
+                        width="28"
+                        height="28"
+                    >
+                </span>
+                <span class="brand-name">Assignment Tracker</span>
             </a>
 
             <nav class="main-nav" aria-label="Primary navigation">
                 {% if current_user %}
                     <a href="{{ url_for('dashboard') }}" class="nav-link {% if request.endpoint == 'dashboard' %}active{% endif %}">Dashboard</a>
                     <a href="{{ url_for('subjects') }}" class="nav-link {% if request.endpoint in ['subjects', 'add_subject', 'edit_subject'] %}active{% endif %}">Subjects</a>
-                    <a href="{{ url_for('assignments') }}" class="nav-link {% if request.endpoint == 'assignments' %}active{% endif %}">Assignments</a>
+                    <a href="{{ url_for('assignments') }}" class="nav-link {% if request.endpoint in ['assignments', 'add_assignment', 'edit_assignment'] %}active{% endif %}">Assignments</a>
                     <a href="{{ url_for('deadlines') }}" class="nav-link {% if request.endpoint == 'deadlines' %}active{% endif %}">Deadlines</a>
-                    <span class="user-pill" title="{{ current_user.email }}">{{ current_user.name }}</span>
-                    <form action="{{ url_for('logout') }}" method="post" class="inline-form">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                        <button type="submit" class="btn btn-outline btn-sm">Logout</button>
-                    </form>
+                    <span class="nav-divider" aria-hidden="true"></span>
                 {% else %}
                     <a href="{{ url_for('login') }}" class="nav-link {% if request.endpoint == 'login' %}active{% endif %}">Login</a>
                     <a href="{{ url_for('register') }}" class="nav-link {% if request.endpoint == 'register' %}active{% endif %}">Register</a>
+                    <span class="nav-divider" aria-hidden="true"></span>
+                {% endif %}
+
+                <div class="theme-switcher" role="group" aria-label="Color theme">
+                    <button type="button" class="theme-btn" data-theme-option="system" aria-pressed="true" title="Follow OS appearance">System</button>
+                    <button type="button" class="theme-btn" data-theme-option="light" aria-pressed="false" title="Force light mode">Light</button>
+                    <button type="button" class="theme-btn" data-theme-option="dark" aria-pressed="false" title="Force dark mode">Dark</button>
+                </div>
+
+                {% if current_user %}
+                    <span class="user-pill" title="{{ current_user.email }}">{{ current_user.name }}</span>
+                    <form action="{{ url_for('logout') }}" method="post" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn btn-nav-logout btn-sm">Logout</button>
+                    </form>
                 {% endif %}
             </nav>
         </div>
@@ -52,10 +96,10 @@
 
     <footer class="site-footer">
         <div class="container">
-            <p>Student Assignment &amp; Deadline Tracker &middot; Local SQLite Workspace</p>
+            <p>Student Assignment Tracker &middot; Academic Deadline &amp; Coursework Workspace</p>
         </div>
     </footer>
 
-    <script src="{{ url_for('static', filename='js/script.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='js/script.js', v='3') }}" defer></script>
 </body>
 </html>
