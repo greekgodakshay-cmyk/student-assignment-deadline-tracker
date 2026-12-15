@@ -1,0 +1,43 @@
+classDiagram
+    class User {
+        +int id
+        +str name
+        +str email
+        +str password_hash
+        +datetime created_at
+        +register()
+        +verify_password(password) bool
+    }
+
+    class Subject {
+        +int id
+        +int user_id
+        +str subject_name
+        +str subject_code
+        +datetime created_at
+        +create()
+        +update()
+        +delete()
+    }
+
+    class Assignment {
+        +int id
+        +int user_id
+        +int subject_id
+        +str title
+        +str description
+        +date due_date
+        +str priority
+        +str status
+        +datetime created_at
+        +datetime updated_at
+        +create()
+        +update()
+        +delete()
+        +update_status(status)
+        +is_overdue(today) bool
+    }
+
+    User "1" --> "0..*" Subject : owns
+    User "1" --> "0..*" Assignment : owns
+    Subject "1" --> "0..*" Assignment : categorizes

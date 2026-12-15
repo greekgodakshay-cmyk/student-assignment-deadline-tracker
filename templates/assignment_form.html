@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Edit Assignment' if mode == 'edit' else 'Add Assignment' }} &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1>{{ 'Edit Assignment' if mode == 'edit' else 'Add Assignment' }}</h1>
+        <p class="muted">
+            {{ 'Update the assignment details, deadline, priority, or status.' if mode == 'edit' else 'Create a new assignment linked to one of your subjects.' }}
+        </p>
+    </div>
+    <div class="page-actions">
+        <a href="{{ url_for('assignments') }}" class="btn btn-outline">&larr; Back to Assignments</a>
+    </div>
+</div>
+
+<section class="card form-card">
+    {% if not subjects %}
+        <div class="empty-state">
+            <p>You need at least one subject before adding an assignment.</p>
+            <a href="{{ url_for('subjects') }}" class="btn btn-primary">Add a Subject First</a>
+        </div>
+    {% else %}
+        <form
+            action="{{ url_for('edit_assignment', assignment_id=assignment.id) if mode == 'edit' else url_for('add_assignment') }}"
+            method="post"
+            class="stack-form"
+            data-validate="assignment"
+            novalidate
+        >
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+            <div class="form-group">
+                <label for="assignment-title">Assignment Title <span class="required">*</span></label>
+                <input
+                    type="text"
+                    id="assignment-title"
+                    name="title"
+                    value="{{ form_data.title }}"
+                    maxlength="150"
+                    required
+                    placeholder="e.g., ER Diagram & Normalization Lab"
+                >
+            </div>
+
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="assignment-subject">Subject <span class="required">*</span></label>
+                    <select id="assignment-subject" name="subject_id" required>
+                        <option value="">-- Select Subject --</option>
+                        {% for s in subjects %}
+                            <option value="{{ s.id }}" {% if form_data.subject_id == (s.id|string) %}selected{% endif %}>
+                                {{ s.subject_name }}{% if s.subject_code %} ({{ s.subject_code }}){% endif %}
+                            </option>
+                        {% endfor %}
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label for="assignment-due-date">Due Date <span class="required">*</span></label>
+                    <input
+                        type="date"
+                        id="assignment-due-date"
+                        name="due_date"
+                        value="{{ form_data.due_date }}"
+                        required
+                    >
+                </div>
+            </div>
+
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="assignment-priority">Priority <span class="required">*</span></label>
+                    <select id="assignment-priority" name="priority" required>
+                        {% for p in allowed_priorities %}
+                            <option value="{{ p }}" {% if form_data.priority == p %}selected{% endif %}>{{ p }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label for="assignment-status">Status <span class="required">*</span></label>
+                    <select id="assignment-status" name="status" required>
+                        {% for st in allowed_statuses %}
+                            <option value="{{ st }}" {% if form_data.status == st %}selected{% endif %}>{{ st }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label for="assignment-description">Description (Optional)</label>
+                <textarea
+                    id="assignment-description"
+                    name="description"
+                    rows="4"
+                    maxlength="2000"
+                    placeholder="Notes, submission instructions, or chapters to cover (max 2,000 characters)..."
+                >{{ form_data.description }}</textarea>
+            </div>
+
+            <div class="form-actions">
+                <button type="submit" class="btn btn-primary">
+                    {{ 'Update Assignment' if mode == 'edit' else 'Save Assignment' }}
+                </button>
+                <a href="{{ url_for('assignments') }}" class="btn btn-outline">Cancel</a>
+            </div>
+        </form>
+    {% endif %}
+</section>
+{% endblock %}

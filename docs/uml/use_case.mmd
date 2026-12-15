@@ -1,0 +1,42 @@
+flowchart LR
+    Student([Student])
+
+    subgraph System["Student Assignment & Deadline Tracker"]
+        UC_Reg(["Register"])
+        UC_Login(["Login"])
+        UC_Dash(["View Dashboard"])
+        UC_Subj(["Manage Subjects"])
+        UC_AddSubj(["Add Subject"])
+        UC_EditSubj(["Edit Subject"])
+        UC_DelSubj(["Delete Subject"])
+        UC_Assign(["Manage Assignments"])
+        UC_AddAssign(["Add Assignment"])
+        UC_EditAssign(["Edit Assignment"])
+        UC_DelAssign(["Delete Assignment"])
+        UC_Status(["Change Assignment Status"])
+        UC_Search(["Search Assignments"])
+        UC_Filter(["Filter Assignments"])
+        UC_Deadlines(["View Deadlines"])
+        UC_Overdue(["View Overdue Assignments"])
+    end
+
+    Student --> UC_Reg
+    Student --> UC_Login
+    Student --> UC_Dash
+    Student --> UC_Subj
+    Student --> UC_Assign
+    Student --> UC_Deadlines
+
+    UC_Subj -.->|include| UC_AddSubj
+    UC_Subj -.->|include| UC_EditSubj
+    UC_Subj -.->|include| UC_DelSubj
+
+    UC_Assign -.->|include| UC_AddAssign
+    UC_Assign -.->|include| UC_EditAssign
+    UC_Assign -.->|include| UC_DelAssign
+    UC_Assign -.->|include| UC_Status
+    UC_Assign -.->|extend| UC_Search
+    UC_Assign -.->|extend| UC_Filter
+
+    UC_Deadlines -.->|include| UC_Overdue
+    UC_Dash -.->|extend| UC_Overdue

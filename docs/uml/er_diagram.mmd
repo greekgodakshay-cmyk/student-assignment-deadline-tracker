@@ -1,0 +1,33 @@
+erDiagram
+    users {
+        INTEGER id PK
+        TEXT name
+        TEXT email UK
+        TEXT password_hash
+        DATETIME created_at
+    }
+
+    subjects {
+        INTEGER id PK
+        INTEGER user_id FK
+        TEXT subject_name
+        TEXT subject_code
+        DATETIME created_at
+    }
+
+    assignments {
+        INTEGER id PK
+        INTEGER user_id FK
+        INTEGER subject_id FK
+        TEXT title
+        TEXT description
+        DATE due_date
+        TEXT priority
+        TEXT status
+        DATETIME created_at
+        DATETIME updated_at
+    }
+
+    users ||--o{ subjects : "owns (ON DELETE CASCADE)"
+    users ||--o{ assignments : "owns (ON DELETE CASCADE)"
+    subjects ||--o{ assignments : "contains (ON DELETE RESTRICT, composite FK subject_id+user_id)"

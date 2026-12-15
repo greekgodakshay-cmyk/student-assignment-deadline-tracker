@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Error &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<section class="card error-card">
+    <h1>{{ error_title or '500 — Unexpected Error' }}</h1>
+    <p class="muted">{{ error_message or 'Something went wrong while processing your request. Please try again.' }}</p>
+    <a href="{{ url_for('dashboard') if current_user else url_for('login') }}" class="btn btn-primary">
+        {{ 'Return to Dashboard' if current_user else 'Go to Login' }}
+    </a>
+</section>
+{% endblock %}

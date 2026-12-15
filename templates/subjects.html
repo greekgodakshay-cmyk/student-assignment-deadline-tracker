@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% block title %}Subjects &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1>Subjects</h1>
+        <p class="muted">Organize your academic courses. Subjects with assignments cannot be deleted until reassigned or cleared.</p>
+    </div>
+</div>
+
+<div class="two-col-layout">
+    <section class="card section-card">
+        {% if edit_subject %}
+            <h2>Edit Subject</h2>
+            <form action="{{ url_for('edit_subject', subject_id=edit_subject.id) }}" method="post" class="stack-form" data-validate="subject" novalidate>
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+                <div class="form-group">
+                    <label for="edit-subject-name">Subject Name <span class="required">*</span></label>
+                    <input
+                        type="text"
+                        id="edit-subject-name"
+                        name="subject_name"
+                        value="{{ edit_form.subject_name }}"
+                        maxlength="100"
+                        required
+                    >
+                </div>
+
+                <div class="form-group">
+                    <label for="edit-subject-code">Subject Code (Optional)</label>
+                    <input
+                        type="text"
+                        id="edit-subject-code"
+                        name="subject_code"
+                        value="{{ edit_form.subject_code }}"
+                        maxlength="30"
+                        placeholder="e.g., CS401"
+                    >
+                </div>
+
+                <div class="form-actions">
+                    <button type="submit" class="btn btn-primary">Save Changes</button>
+                    <a href="{{ url_for('subjects') }}" class="btn btn-outline">Cancel</a>
+                </div>
+            </form>
+        {% else %}
+            <h2>Add Subject</h2>
+            <form action="{{ url_for('add_subject') }}" method="post" class="stack-form" data-validate="subject" novalidate>
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+                <div class="form-group">
+                    <label for="add-subject-name">Subject Name <span class="required">*</span></label>
+                    <input
+                        type="text"
+                        id="add-subject-name"
+                        name="subject_name"
+                        value="{{ add_form.subject_name }}"
+                        maxlength="100"
+                        required
+                        placeholder="e.g., Database Management Systems"
+                    >
+                </div>
+
+                <div class="form-group">
+                    <label for="add-subject-code">Subject Code (Optional)</label>
+                    <input
+                        type="text"
+                        id="add-subject-code"
+                        name="subject_code"
+                        value="{{ add_form.subject_code }}"
+                        maxlength="30"
+                        placeholder="e.g., CS302"
+                    >
+                </div>
+
+                <button type="submit" class="btn btn-primary">Add Subject</button>
+            </form>
+        {% endif %}
+    </section>
+
+    <section class="card section-card">
+        <h2>Your Subjects ({{ subjects|length }})</h2>
+        {% if subjects %}
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Subject Name</th>
+                            <th>Code</th>
+                            <th>Assignments</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for s in subjects %}
+                        <tr>
+                            <td><strong>{{ s.subject_name }}</strong></td>
+                            <td>{{ s.subject_code or '—' }}</td>
+                            <td>{{ s.assignment_count }}</td>
+                            <td class="action-cell">
+                                <a href="{{ url_for('subjects', edit=s.id) }}" class="btn btn-outline btn-sm">Edit</a>
+                                <form
+                                    action="{{ url_for('delete_subject', subject_id=s.id) }}"
+                                    method="post"
+                                    class="inline-form"
+                                    data-confirm="Delete subject '{{ s.subject_name }}'?"
+                                >
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="empty-state">No subjects added yet. Add your first subject on the left.</p>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

@@ -1,0 +1,165 @@
+{% extends "base.html" %}
+{% block title %}Assignments &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1>Assignments</h1>
+        <p class="muted">Search, filter, sort, and update your coursework deadlines.</p>
+    </div>
+    <div class="page-actions">
+        <a href="{{ url_for('add_assignment') }}" class="btn btn-primary">+ Add Assignment</a>
+    </div>
+</div>
+
+<section class="card section-card">
+    <form action="{{ url_for('assignments') }}" method="get" class="filter-bar" id="assignment-filter-form">
+        <div class="filter-grid">
+            <div class="form-group">
+                <label for="filter-q">Search</label>
+                <input
+                    type="search"
+                    id="filter-q"
+                    name="q"
+                    value="{{ filters.q }}"
+                    placeholder="Title or description..."
+                >
+            </div>
+
+            <div class="form-group">
+                <label for="filter-subject">Subject</label>
+                <select id="filter-subject" name="subject_id">
+                    <option value="">All Subjects</option>
+                    {% for s in subjects %}
+                        <option value="{{ s.id }}" {% if filters.subject_id == (s.id|string) %}selected{% endif %}>
+                            {{ s.subject_name }}{% if s.subject_code %} ({{ s.subject_code }}){% endif %}
+                        </option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label for="filter-status">Status</label>
+                <select id="filter-status" name="status">
+                    <option value="">All Statuses</option>
+                    {% for st in allowed_statuses %}
+                        <option value="{{ st }}" {% if filters.status == st %}selected{% endif %}>{{ st }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label for="filter-priority">Priority</label>
+                <select id="filter-priority" name="priority">
+                    <option value="">All Priorities</option>
+                    {% for p in allowed_priorities %}
+                        <option value="{{ p }}" {% if filters.priority == p %}selected{% endif %}>{{ p }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label for="filter-sort">Sort By</label>
+                <select id="filter-sort" name="sort">
+                    <option value="due_asc" {% if filters.sort == 'due_asc' %}selected{% endif %}>Due Date (Earliest First)</option>
+                    <option value="priority" {% if filters.sort == 'priority' %}selected{% endif %}>Priority (High First)</option>
+                    <option value="status" {% if filters.sort == 'status' %}selected{% endif %}>Status</option>
+                    <option value="newest" {% if filters.sort == 'newest' %}selected{% endif %}>Newest Added</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="filter-footer">
+            <label class="checkbox-label" for="filter-overdue">
+                <input type="checkbox" id="filter-overdue" name="overdue" value="1" {% if filters.overdue %}checked{% endif %}>
+                <span>Overdue only</span>
+            </label>
+
+            <div class="filter-actions">
+                <button type="submit" class="btn btn-primary btn-sm">Apply Filters</button>
+                <a href="{{ url_for('assignments') }}" class="btn btn-outline btn-sm" id="clear-filters-btn">Clear Filters</a>
+            </div>
+        </div>
+    </form>
+</section>
+
+<section class="card section-card">
+    <div class="section-head">
+        <h2>Assignment List ({{ assignments|length }})</h2>
+    </div>
+
+    {% if assignments %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Assignment</th>
+                        <th>Subject</th>
+                        <th>Due Date</th>
+                        <th>Priority</th>
+                        <th>Status</th>
+                        <th>Quick Status</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for a in assignments %}
+                    <tr class="{% if a.is_overdue %}row-overdue{% endif %}">
+                        <td>
+                            <div class="assignment-title-cell">
+                                <strong>{{ a.title }}</strong>
+                                {% if a.is_overdue %}
+                                    <span class="badge badge-overdue">Overdue</span>
+                                {% endif %}
+                            </div>
+                            {% if a.description %}
+                                <p class="table-desc">{{ a.description }}</p>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {{ a.subject_name }}
+                            {% if a.subject_code %}
+                                <span class="muted">({{ a.subject_code }})</span>
+                            {% endif %}
+                        </td>
+                        <td class="{% if a.is_overdue %}overdue-text{% endif %}">{{ a.due_date }}</td>
+                        <td><span class="badge badge-priority-{{ a.priority|lower }}">{{ a.priority }}</span></td>
+                        <td><span class="badge badge-status-{{ a.status|lower|replace(' ', '-') }}">{{ a.status }}</span></td>
+                        <td>
+                            <form action="{{ url_for('update_assignment_status', assignment_id=a.id) }}" method="post" class="inline-status-form">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <input type="hidden" name="return_to" value="assignments">
+                                <label class="sr-only" for="status-{{ a.id }}">Change status for {{ a.title }}</label>
+                                <select id="status-{{ a.id }}" name="status">
+                                    {% for st in allowed_statuses %}
+                                        <option value="{{ st }}" {% if a.status == st %}selected{% endif %}>{{ st }}</option>
+                                    {% endfor %}
+                                </select>
+                                <button type="submit" class="btn btn-outline btn-sm">Save</button>
+                            </form>
+                        </td>
+                        <td class="action-cell">
+                            <a href="{{ url_for('edit_assignment', assignment_id=a.id) }}" class="btn btn-outline btn-sm">Edit</a>
+                            <form
+                                action="{{ url_for('delete_assignment', assignment_id=a.id) }}"
+                                method="post"
+                                class="inline-form"
+                                data-confirm="Delete assignment '{{ a.title }}'?"
+                            >
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                            </form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="empty-state">
+            No assignments match your current view.
+            <a href="{{ url_for('add_assignment') }}">Add a new assignment</a>.
+        </p>
+    {% endif %}
+</section>
+{% endblock %}

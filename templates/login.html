@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Login &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<section class="auth-wrapper">
+    <div class="card auth-card">
+        <div class="card-header">
+            <h1>Student Login</h1>
+            <p class="muted">Sign in to manage your subjects, assignments, and deadlines.</p>
+        </div>
+
+        <form action="{{ url_for('login') }}" method="post" class="stack-form" data-validate="login" novalidate>
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+            <div class="form-group">
+                <label for="login-email">Email Address</label>
+                <input
+                    type="email"
+                    id="login-email"
+                    name="email"
+                    value="{{ form_data.email }}"
+                    required
+                    autocomplete="email"
+                    placeholder="student@college.edu"
+                >
+            </div>
+
+            <div class="form-group">
+                <label for="login-password">Password</label>
+                <input
+                    type="password"
+                    id="login-password"
+                    name="password"
+                    required
+                    autocomplete="current-password"
+                    placeholder="Enter your password"
+                >
+            </div>
+
+            <button type="submit" class="btn btn-primary btn-block">Login</button>
+        </form>
+
+        <p class="auth-switch">
+            Don't have an account?
+            <a href="{{ url_for('register') }}">Create a student account</a>
+        </p>
+    </div>
+</section>
+{% endblock %}

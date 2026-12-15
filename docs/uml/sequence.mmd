@@ -1,0 +1,24 @@
+sequenceDiagram
+    actor Student
+    participant Browser
+    participant Flask as Flask Application
+    participant DB as SQLite Database
+
+    Student->>Browser: Open Add Assignment page
+    Browser->>Flask: GET /assignments/add
+    Flask->>DB: SELECT owned subjects WHERE user_id = ?
+    DB-->>Flask: Subject list
+    Flask-->>Browser: Render assignment_form.html (with csrf_token)
+
+    Student->>Browser: Enter assignment details and click Save
+    Browser->>Flask: POST /assignments/add (form fields + csrf_token)
+    Flask->>Flask: Verify CSRF token & validate input fields
+    Flask->>DB: SELECT id, user_id FROM subjects WHERE id = ?
+    DB-->>Flask: Subject ownership verified
+    Flask->>DB: INSERT INTO assignments (user_id, subject_id, title, description, due_date, priority, status)
+    DB-->>Flask: Commit OK
+    Flask-->>Browser: 302 Redirect to /assignments (flash success)
+    Browser->>Flask: GET /assignments
+    Flask->>DB: SELECT assignments JOIN subjects WHERE user_id = ?
+    DB-->>Flask: Updated assignment rows
+    Flask-->>Browser: 200 OK updated Assignments page

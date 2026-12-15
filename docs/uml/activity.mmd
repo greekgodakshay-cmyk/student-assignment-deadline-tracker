@@ -1,0 +1,12 @@
+flowchart TD
+    Start([Start]) --> OpenForm["Student opens Add Assignment form (GET /assignments/add)"]
+    OpenForm --> EnterDetails["Enter title, subject, due date, priority, status, and description"]
+    EnterDetails --> SubmitForm["Submit form with CSRF token (POST /assignments/add)"]
+    SubmitForm --> Validate["Flask verifies CSRF token and validates fields & subject ownership"]
+    Validate --> Decision{"Input valid?"}
+    Decision -- No --> ShowError["Flash validation errors and preserve entered values"]
+    ShowError --> EnterDetails
+    Decision -- Yes --> SaveDB["Insert assignment into SQLite assignments table"]
+    SaveDB --> FlashSuccess["Flash 'Assignment added successfully.'"]
+    FlashSuccess --> RedirectList["Redirect to /assignments and display updated list"]
+    RedirectList --> End([End])
