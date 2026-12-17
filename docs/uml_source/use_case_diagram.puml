@@ -1,0 +1,69 @@
+@startuml
+title Use Case Diagram — Student Assignment & Deadline Tracker
+left to right direction
+skinparam shadowing false
+skinparam dpi 180
+skinparam packageStyle rectangle
+skinparam actorStyle awesome
+skinparam roundcorner 8
+skinparam nodesep 16
+skinparam ranksep 60
+skinparam ArrowColor #334155
+skinparam UsecaseBorderColor #1E293B
+skinparam UsecaseBackgroundColor #F8FAFC
+skinparam ActorBorderColor #1E293B
+skinparam ActorBackgroundColor #F1F5F9
+
+actor "Student" as Student
+
+rectangle "Student Assignment & Deadline Tracker" {
+    package "Authentication & Session" {
+        usecase "Register Account\n(/register)" as UC_Register
+        usecase "Login\n(/login)" as UC_Login
+        usecase "Logout\n(/logout)" as UC_Logout
+    }
+
+    package "Overview & Course Subjects" {
+        usecase "View Dashboard\n(/dashboard)" as UC_Dashboard
+        usecase "Manage Subjects\n(/subjects)" as UC_Subjects
+        usecase "Add Subject" as UC_AddSubject
+        usecase "Edit Subject" as UC_EditSubject
+        usecase "Delete Subject" as UC_DeleteSubject
+    }
+
+    package "Assignment Management" {
+        usecase "Create Assignment\n(/assignments/add)" as UC_CreateAssign
+        usecase "View Assignments\n(/assignments)" as UC_ViewAssign
+        usecase "Search & Filter Assignments" as UC_SearchFilter
+        usecase "Edit Assignment\n(/assignments/edit/<id>)" as UC_EditAssign
+        usecase "Delete Assignment\n(/assignments/delete/<id>)" as UC_DeleteAssign
+        usecase "Update Completion Status\n(/assignments/status/<id>)" as UC_UpdateStatus
+    }
+
+    package "Deadline Monitoring" {
+        usecase "Track Deadlines\n(/deadlines)" as UC_Deadlines
+        usecase "View Overdue Assignments" as UC_Overdue
+    }
+}
+
+Student --> UC_Register
+Student --> UC_Login
+Student --> UC_Logout
+Student --> UC_Dashboard
+Student --> UC_Subjects
+Student --> UC_CreateAssign
+Student --> UC_ViewAssign
+Student --> UC_EditAssign
+Student --> UC_DeleteAssign
+Student --> UC_UpdateStatus
+Student --> UC_Deadlines
+
+UC_AddSubject ..> UC_Subjects : <<extend>>
+UC_EditSubject ..> UC_Subjects : <<extend>>
+UC_DeleteSubject ..> UC_Subjects : <<extend>>
+
+UC_SearchFilter ..> UC_ViewAssign : <<extend>>
+
+UC_Deadlines ..> UC_Overdue : <<include>>
+UC_Overdue ..> UC_Dashboard : <<extend>>
+@enduml

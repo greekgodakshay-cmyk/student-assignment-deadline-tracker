@@ -1,90 +1,51 @@
-# StarUML Recreation Guide
+# StarUML Build Guide — Presentation Version
 
-## 1. What UML and StarUML Mean
+Use the six diagrams in `docs/diagrams/` for the report and slides. If your teacher specifically asks for a native StarUML project, recreate the same compact set in StarUML using the following checklist. The editable PlantUML equivalents are in `docs/uml_source/`.
 
-- **UML (Unified Modeling Language)** is a standardized visual modeling language used in software engineering to design and document system behavior, interactions, and data structures before or alongside implementation.
-- **StarUML** is a desktop UML modeling tool used by students and engineers to draw formal diagrams (Use Case, Activity, Sequence, Class, and Entity-Relationship diagrams) and export them for project reports and presentations.
+## Create the model
 
-> **Note:** The `.mmd` files in `docs/uml/` are Mermaid text source files designed as accurate blueprints for your diagrams. They are **not** native `.mdj` StarUML project files; recreate each diagram in StarUML using the specifications below.
+1. Choose **File → New** and create a UML 2 model named `Student Assignment Tracker`.
+2. Create a package named `Presentation Diagrams`.
+3. Add six diagrams: Use Case, Activity, Sequence, Class, ERD, and Component (system architecture).
+4. Keep the palette simple: blue system elements, light backgrounds, and one amber accent for decisions or warnings.
 
----
+## Use Case Diagram
 
-## 2. Diagrams to Recreate in StarUML
+- Actor: `Student`
+- System boundary: `Student Assignment Tracker`
+- Use cases: `Register / Log in`, `View dashboard`, `Manage subjects`, `Add assignment`, `View, search & filter assignments`, `Edit or delete assignment`, `Update assignment status`, and `Track deadlines & overdue work`.
+- `Add assignment` includes subject selection. Editing and status updates extend viewing assignments. Deadline tracking extends the dashboard.
 
-### Diagram 1: Use Case Diagram (`docs/uml/use_case.mmd`)
-- **Actor:** `Student`
-- **System Boundary:** `Student Assignment & Deadline Tracker`
-- **Use Cases:**
-  - Register (`/register`)
-  - Login (`/login`)
-  - View Dashboard (`/dashboard`)
-  - Manage Subjects (`/subjects`)
-    - Add Subject (`/subjects/add`)
-    - Edit Subject (`/subjects/edit/<id>`)
-    - Delete Subject (`/subjects/delete/<id>`)
-  - Manage Assignments (`/assignments`)
-    - Add Assignment (`/assignments/add`)
-    - Edit Assignment (`/assignments/edit/<id>`)
-    - Delete Assignment (`/assignments/delete/<id>`)
-    - Change Assignment Status (`/assignments/status/<id>`)
-    - Search Assignments (`?q=...`)
-    - Filter Assignments (`?subject_id=&status=&priority=&overdue=`)
-  - View Deadlines (`/deadlines`)
-  - View Overdue Assignments (`<<extend>>` from View Deadlines / View Dashboard)
+## Activity Diagram
 
-### Diagram 2: Activity Diagram (`docs/uml/activity.mmd`)
-- **Workflow:** Add Assignment (`GET, POST /assignments/add`)
-- **Nodes:**
-  1. Initial Node -> Student opens Add Assignment form (`GET /assignments/add`)
-  2. Student enters title, subject, due date, priority, status, and optional description
-  3. Student submits form (`POST /assignments/add` with `csrf_token`)
-  4. Flask verifies CSRF token and runs `_validate_assignment_form`
-  5. Decision Node (`Valid input and owned subject?`):
-     - **No (Invalid):** Flash validation errors -> Re-render `assignment_form.html` with entered values preserved -> return to Student enters details
-     - **Yes (Valid):** Insert record into SQLite `assignments` table -> Flash `"Assignment added successfully."` -> Redirect to `/assignments` and display updated list -> Final Node
+`Start → Sign in / open form → Enter details → Submit → Validate session, CSRF, input and subject ownership → [Valid?] → Save in SQLite → Updated list → End`
 
-### Diagram 3: Sequence Diagram (`docs/uml/sequence.mmd`)
-- **Lifelines (Participants):**
-  - `Student` (Actor)
-  - `Browser`
-  - `Flask Application` (`app.py` + `database.py`)
-  - `SQLite Database` (`instance/assignments.db`)
-- **Flow to model:**
-  1. `Student` -> `Browser`: Click "Add Assignment"
-  2. `Browser` -> `Flask Application`: `GET /assignments/add`
-  3. `Flask Application` -> `SQLite Database`: `SELECT` owned subjects for `user_id`
-  4. `SQLite Database` --> `Flask Application`: Subject rows
-  5. `Flask Application` --> `Browser`: Render `assignment_form.html` with `csrf_token`
-  6. `Student` -> `Browser`: Fill form and click Save
-  7. `Browser` -> `Flask Application`: `POST /assignments/add`
-  8. `Flask Application`: Verify CSRF token and validate input (`_validate_assignment_form`)
-  9. `Flask Application` -> `SQLite Database`: Verify subject ownership (`SELECT id, user_id FROM subjects`) and `INSERT INTO assignments`
-  10. `SQLite Database` --> `Flask Application`: Commit confirmation
-  11. `Flask Application` --> `Browser`: `302 Redirect` to `/assignments`
-  12. `Browser` -> `Flask Application`: `GET /assignments`
-  13. `Flask Application` -> `SQLite Database`: `SELECT` user's assignments joined with subjects
-  14. `Flask Application` --> `Browser`: `200 OK` updated assignment list with flash message
+The **No** branch from `Valid?` goes to `Show errors and keep entered values`, then returns to `Enter details`.
 
-### Diagram 4: Class Diagram (`docs/uml/class_diagram.mmd`)
-Model the three domain entities reflecting `schema.sql` and `app.py`:
-- **`User`**
-  - Attributes: `id: int`, `name: str`, `email: str`, `password_hash: str`, `created_at: datetime`
-  - Operations: `register()`, `verify_password(password: str): bool`
-- **`Subject`**
-  - Attributes: `id: int`, `user_id: int`, `subject_name: str`, `subject_code: str`, `created_at: datetime`
-  - Operations: `create()`, `update()`, `delete()`
-- **`Assignment`**
-  - Attributes: `id: int`, `user_id: int`, `subject_id: int`, `title: str`, `description: str`, `due_date: date`, `priority: str`, `status: str`, `created_at: datetime`, `updated_at: datetime`
-  - Operations: `create()`, `update()`, `delete()`, `update_status(status: str)`, `is_overdue(today: date): bool`
-- **Relationships:**
-  - `User` `1` ---> `0..*` `Subject` (owns)
-  - `User` `1` ---> `0..*` `Assignment` (owns)
-  - `Subject` `1` ---> `0..*` `Assignment` (categorizes; `ON DELETE RESTRICT`)
+## Sequence Diagram
 
-### Diagram 5: Entity-Relationship Diagram (`docs/uml/er_diagram.mmd`)
-- **Entities:** `users`, `subjects`, `assignments`
-- **Keys & Relationships:**
-  - `users.id` (PK) -> `subjects.user_id` (FK, `1:N`, `ON DELETE CASCADE`)
-  - `users.id` (PK) -> `assignments.user_id` (FK, `1:N`, `ON DELETE CASCADE`)
-  - `subjects.id` (PK) -> `assignments.subject_id` (FK, `1:N`, `ON DELETE RESTRICT`)
-  - Composite ownership FK `(assignments.subject_id, assignments.user_id)` -> `(subjects.id, subjects.user_id)`
+- Lifelines: `Student`, `Browser`, `Flask application`, `SQLite database`.
+- Messages: open form; GET form; read subjects; return subjects; show form + CSRF; submit details; POST details + CSRF; validate; verify subject ownership; insert assignment; redirect; show updated list.
+- Use an `alt` fragment for invalid versus valid input.
+
+## Class Diagram
+
+Create `User`, `Subject`, and `Assignment` classes.
+
+- `User`: id, name, email, password_hash, created_at.
+- `Subject`: id, user_id, subject_name, subject_code, created_at.
+- `Assignment`: id, user_id, subject_id, title, due_date, priority, status.
+
+Relationships: `User 1 → 0..* Subject`, `User 1 → 0..* Assignment`, and `Subject 1 → 0..* Assignment`.
+
+## ER Diagram
+
+Create tables `users`, `subjects`, and `assignments` from `schema.sql`. Mark `id` as the primary key; mark `user_id` and `subject_id` as foreign keys. User deletion cascades, but deleting a subject is restricted while assignments remain.
+
+## System Architecture Diagram
+
+`Student → Web Browser (templates, CSS, JavaScript) ↔ Flask application (routes, sessions, CSRF, validation, database layer) ↔ SQLite assignments.db`
+
+## Presentation tip
+
+Start with the use case diagram, use the activity and sequence diagrams to tell the “add assignment” story, then finish with the ERD and architecture diagram to prove the design matches the code.

@@ -1,0 +1,35 @@
+@startuml
+title Student Assignment Tracker — Use Case Diagram
+left to right direction
+skinparam shadowing false
+skinparam roundcorner 16
+skinparam actorStyle awesome
+skinparam usecase {
+  BackgroundColor #F8FAFC
+  BorderColor #2563EB
+  ArrowColor #475569
+}
+actor Student
+rectangle "Student Assignment Tracker" #F8FAFC {
+  usecase "Register / Log in" as Access
+  usecase "View dashboard" as Dashboard
+  usecase "Manage subjects" as Subjects
+  usecase "Add assignment" as Add
+  usecase "View, search & filter\nassignments" as View
+  usecase "Edit or delete\nassignment" as Edit
+  usecase "Update assignment\nstatus" as Status
+  usecase "Track deadlines &\noverdue work" as Deadlines
+}
+Student --> Access
+Student --> Dashboard
+Student --> Subjects
+Student --> Add
+Student --> View
+Student --> Edit
+Student --> Status
+Student --> Deadlines
+Add ..> Subjects : <<include>>\nchoose subject
+Edit ..> View : <<extend>>
+Status ..> View : <<extend>>
+Deadlines ..> Dashboard : <<extend>>
+@enduml

@@ -1,0 +1,101 @@
+@startuml
+title Class & Module Structure Diagram — Student Assignment & Deadline Tracker
+skinparam shadowing false
+skinparam dpi 180
+skinparam classAttributeIconSize 0
+skinparam nodesep 45
+skinparam ranksep 50
+skinparam ClassBorderColor #1E293B
+skinparam ClassBackgroundColor #F8FAFC
+skinparam ArrowColor #334155
+skinparam PackageBorderColor #64748B
+
+package "Python Application Modules (Procedural Flask + Config)" as AppPkg {
+    class Config <<class>> {
+        +SECRET_KEY : str
+        +DATABASE_PATH : str
+        +DEBUG : bool
+        +SESSION_COOKIE_HTTPONLY : bool = True
+        +SESSION_COOKIE_SAMESITE : str = "Lax"
+        +SESSION_COOKIE_SECURE : bool = False
+    }
+
+    class "database.py" as DatabaseModule <<module>> {
+        +BASE_DIR : str
+        +SCHEMA_PATH : str
+        +get_connection(database_path: str) : Connection
+        +get_db() : Connection
+        +close_db(exception: BaseException) : None
+        +init_db(app: Flask) : None
+        +init_app(app: Flask) : None
+    }
+
+    class "app.py" as AppModule <<module>> {
+        +ALLOWED_PRIORITIES : tuple = ("Low", "Medium", "High")
+        +ALLOWED_STATUSES : tuple = ("Pending", "In Progress", "Completed")
+        +SORT_OPTIONS : dict
+        +create_app(test_config: dict) : Flask
+        +load_user_and_verify_csrf() : None
+        +login_required(view) : Callable
+        +csrf_token() : str
+        +register() / login() / logout()
+        +dashboard() / deadlines()
+        +subjects() / add_subject() / edit_subject() / delete_subject()
+        +assignments() / add_assignment() / edit_assignment()
+        +delete_assignment() / update_assignment_status()
+        -_escape_like(value: str) : str
+        -_get_owned_subject_or_404(subject_id: int) : Row
+        -_get_owned_assignment_or_404(assignment_id: int) : Row
+        -_validate_assignment_form(form, user_id: int) : tuple
+    }
+}
+
+package "SQLite Persistent Entities (Row Records)" as DbPkg {
+    class users <<table / Row>> {
+        +id : int <<PK>>
+        +name : str
+        +email : str <<UNIQUE>>
+        +password_hash : str
+        +created_at : str
+    }
+
+    class subjects <<table / Row>> {
+        +id : int <<PK>>
+        +user_id : int <<FK>>
+        +subject_name : str
+        +subject_code : str
+        +created_at : str
+    }
+
+    class assignments <<table / Row>> {
+        +id : int <<PK>>
+        +user_id : int <<FK>>
+        +subject_id : int <<FK>>
+        +title : str
+        +description : str
+        +due_date : str
+        +priority : str
+        +status : str
+        +created_at : str
+        +updated_at : str
+    }
+}
+
+AppModule ..> Config : reads settings
+AppModule ..> DatabaseModule : queries via get_db()
+DatabaseModule ..> users : reads / writes
+DatabaseModule ..> subjects : reads / writes
+DatabaseModule ..> assignments : reads / writes
+
+users "1" -- "0..*" subjects : owns
+users "1" -- "0..*" assignments : owns
+subjects "1" -- "0..*" assignments : categorizes
+
+note right of AppModule
+  Implementation note: Backend routes and database
+  operations are implemented as procedural Flask
+  functions in app.py and database.py rather than
+  ORM model classes; Config is the only runtime
+  Python class in the application.
+end note
+@enduml

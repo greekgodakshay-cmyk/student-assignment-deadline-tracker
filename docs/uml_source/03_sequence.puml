@@ -1,0 +1,29 @@
+@startuml
+title Add Assignment — Sequence Diagram
+skinparam shadowing false
+skinparam roundcorner 12
+skinparam ParticipantBackgroundColor #F8FAFC
+skinparam ParticipantBorderColor #2563EB
+skinparam ArrowColor #475569
+actor Student
+participant Browser
+participant "Flask application" as Flask
+database "SQLite database" as DB
+Student -> Browser: Click Add Assignment
+Browser -> Flask: GET form
+Flask -> DB: Read student's subjects
+DB --> Flask: Subject list
+Flask --> Browser: Assignment form + CSRF token
+Student -> Browser: Enter details and save
+Browser -> Flask: POST assignment + CSRF token
+Flask -> Flask: Check session, CSRF and input
+alt Invalid input
+  Flask --> Browser: Show errors, preserve values
+else Valid input
+  Flask -> DB: Verify subject ownership
+  Flask -> DB: Insert assignment
+  DB --> Flask: Saved
+  Flask --> Browser: Redirect to assignment list
+  Browser --> Student: Show updated list
+end
+@enduml

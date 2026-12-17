@@ -40,13 +40,22 @@ Student_Assignment_Tracker/
 │   ├── css/style.css        # Responsive academic stylesheet
 │   ├── js/script.js         # Client-side validation, delete confirmations, flash auto-dismiss
 │   └── images/
-├── tests/                   # Pytest suite (auth, subjects, assignments, security)
+├── tests/                   # Pytest suite (auth, subjects, assignments, security & web)
+│   ├── conftest.py
+│   ├── test_auth.py
+│   ├── test_subjects.py
+│   ├── test_assignments.py
+│   └── test_security_and_web.py
 └── docs/
-    ├── SRS.md               # Software Requirements Specification
-    ├── TEST_REPORT.md       # Automated and manual verification report
-    ├── STARUML_GUIDE.md     # Guide to recreating UML diagrams in StarUML
+    ├── PROJECT_DOCUMENTATION.md  # Full VTU 5th-Semester project report
+    ├── SRS.md                    # Software Requirements Specification
+    ├── TEST_REPORT.md            # Baseline test report
+    ├── STARUML_GUIDE.md          # Guide to recreating UML diagrams in StarUML
+    ├── diagrams/                 # Exported UML diagrams (.png and .svg)
+    ├── uml_source/               # PlantUML source files (.puml)
+    ├── testing/                  # Automated pytest report and verbatim log
     ├── screenshots/
-    └── uml/                 # Mermaid source files (.mmd)
+    └── uml/                      # Mermaid source blueprints (.mmd)
 ```
 
 ## How It Works
@@ -54,35 +63,39 @@ Student_Assignment_Tracker/
 - **Database:** On startup, `database.init_app(app)` ensures `instance/` exists and runs `schema.sql` (`CREATE TABLE IF NOT EXISTS`). Every connection enables `PRAGMA foreign_keys = ON` and uses `sqlite3.Row` with `?` parameterized queries.
 - **Authentication:** Passwords are hashed with `werkzeug.security.generate_password_hash` and verified with `check_password_hash`. Logging in clears any old session (`session.clear()`) and sets `user_id` and a fresh `_csrf_token`. Every protected route checks `@login_required` and filters all queries by `user_id`.
 
-## Setup & Local Execution (Windows PowerShell)
+## Setup & Local Execution (Windows PowerShell — No XAMPP Required)
+
+This application runs directly using Python's built-in WSGI development server and embedded SQLite (`sqlite3`). No XAMPP, Apache, PHP, or external database service is required.
 
 Run these commands from inside `C:\Student_Assignment_Tracker`:
 
-### 1. Create virtual environment
+### 1. Open project directory and create virtual environment (if needed)
 
 ```powershell
-py -3 -m venv .venv
+cd C:\Student_Assignment_Tracker
+python -m venv .venv
 ```
 
-*(If `py -3` is unavailable, use your Python 3 executable path with `-m venv .venv`.)*
-
-### 2. Install packages
+### 2. Activate virtual environment and install dependencies
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\activate
+pip install -r requirements.txt
 ```
+
+*(To run automated tests as well, install `pip install -r requirements-dev.txt`.)*
 
 ### 3. Configure environment (optional)
 
 Copy `.env.example` to `.env` if `.env` does not already exist and set a random `SECRET_KEY`. If `.env` is absent or uses a placeholder, `config.py` automatically falls back to an ephemeral per-process secret key.
 
-### 4. Initialize and run the application
+### 4. Start the Flask application (initializes `instance/assignments.db` automatically)
 
 ```powershell
-.\.venv\Scripts\python.exe app.py
+python app.py
 ```
 
-### 5. Open in Google Chrome
+### 5. Open in your local browser
 
 ```text
 http://127.0.0.1:5000
@@ -91,7 +104,7 @@ http://127.0.0.1:5000
 ### 6. Seed demonstration data (optional)
 
 ```powershell
-.\.venv\Scripts\python.exe seed_demo.py
+python seed_demo.py
 ```
 
 Demo login credentials created by `seed_demo.py`:
@@ -101,7 +114,7 @@ Demo login credentials created by `seed_demo.py`:
 ### 7. Run automated tests
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q
+python -m pytest tests/ -v
 ```
 
 ### 8. Stop the application

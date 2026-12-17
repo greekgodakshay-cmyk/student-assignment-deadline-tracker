@@ -1,0 +1,58 @@
+@startuml
+title Sequence Diagram — Assignment Creation Workflow
+skinparam shadowing false
+skinparam dpi 200
+skinparam SequenceMessageAlignment center
+skinparam ParticipantBorderColor #1E293B
+skinparam ParticipantBackgroundColor #F8FAFC
+skinparam ActorBorderColor #1E293B
+skinparam ActorBackgroundColor #F1F5F9
+skinparam DatabaseBorderColor #1E293B
+skinparam DatabaseBackgroundColor #EFF6FF
+skinparam ArrowColor #334155
+
+actor Student
+participant "Web Browser\n(HTML / script.js)" as Browser
+participant "Flask Auth & CSRF\n(load_user_and_verify_csrf)" as Auth
+participant "Assignment Handler\n(add_assignment)" as Handler
+database "SQLite Database\n(instance/assignments.db)" as DB
+
+Student -> Browser : Navigate to Add Assignment page
+Browser -> Auth : GET /assignments/add (session cookie)
+Auth -> DB : SELECT id, name, email FROM users WHERE id = ?
+DB --> Auth : Active student row
+Auth -> Handler : Forward request (g.current_user set)
+Handler -> DB : SELECT id, subject_name, subject_code\nFROM subjects WHERE user_id = ?
+DB --> Handler : Owned subjects list
+Handler --> Browser : 200 OK assignment_form.html (with csrf_token)
+Browser --> Student : Display Add Assignment form
+
+Student -> Browser : Enter title, subject, due_date, priority, status, description
+Browser -> Browser : Client-side validation (script.js)
+Browser -> Auth : POST /assignments/add (form fields + csrf_token)
+Auth -> Auth : Verify logged-in user & hmac.compare_digest(csrf_token)
+
+alt Missing or invalid CSRF token
+    Auth --> Browser : 400 Bad Request
+    Browser --> Student : Display CSRF error
+else Valid session and CSRF token
+    Auth -> Handler : Invoke add_assignment()
+    Handler -> Handler : _validate_assignment_form(form, user_id)
+    Handler -> DB : SELECT id, subject_name FROM subjects\nWHERE id = ? AND user_id = ?
+    DB --> Handler : Subject ownership verification
+
+    alt Validation failed
+        Handler --> Browser : 200 OK re-render assignment_form.html\nwith flashed error messages
+        Browser --> Student : Show validation feedback
+    else Validation succeeded
+        Handler -> DB : INSERT INTO assignments\n(user_id, subject_id, title, description,\ndue_date, priority, status) + commit()
+        DB --> Handler : Inserted row ID
+        Handler --> Browser : 302 Redirect -> /assignments (flash success)
+        Browser -> Handler : GET /assignments
+        Handler -> DB : SELECT assignments JOIN subjects\nWHERE user_id = ? ORDER BY due_date ASC
+        DB --> Handler : Updated assignment rows
+        Handler --> Browser : 200 OK assignments.html
+        Browser --> Student : Display confirmation & updated assignment list
+    end
+end
+@enduml

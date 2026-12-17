@@ -1,0 +1,55 @@
+@startuml
+title Entity Relationship Diagram — SQLite Schema (schema.sql)
+skinparam shadowing false
+skinparam dpi 200
+skinparam linetype ortho
+skinparam nodesep 70
+skinparam ranksep 75
+skinparam EntityBorderColor #1E293B
+skinparam EntityBackgroundColor #F8FAFC
+skinparam ArrowColor #334155
+
+entity "users" as users {
+    * **id** : INTEGER <<PK, AUTOINCREMENT>>
+    --
+    * name : TEXT <<NOT NULL>>
+    * email : TEXT <<NOT NULL, UNIQUE NOCASE>>
+    * password_hash : TEXT <<NOT NULL>>
+    * created_at : DATETIME <<DEFAULT CURRENT_TIMESTAMP>>
+}
+
+entity "subjects" as subjects {
+    * **id** : INTEGER <<PK, AUTOINCREMENT>>
+    --
+    * user_id : INTEGER <<FK -> users.id, NOT NULL>>
+    * subject_name : TEXT <<NOT NULL>>
+      subject_code : TEXT
+    * created_at : DATETIME <<DEFAULT CURRENT_TIMESTAMP>>
+    --
+    <<UK1>> UNIQUE (user_id, subject_name COLLATE NOCASE)
+    <<UK2>> UNIQUE (id, user_id)
+}
+
+entity "assignments" as assignments {
+    * **id** : INTEGER <<PK, AUTOINCREMENT>>
+    --
+    * user_id : INTEGER <<FK -> users.id, NOT NULL>>
+    * subject_id : INTEGER <<FK -> subjects.id, NOT NULL>>
+    * title : TEXT <<NOT NULL>>
+      description : TEXT
+    * due_date : DATE <<NOT NULL>>
+    * priority : TEXT <<CHECK ('Low','Medium','High')>>
+    * status : TEXT <<CHECK ('Pending','In Progress','Completed')>>
+    * created_at : DATETIME <<DEFAULT CURRENT_TIMESTAMP>>
+    * updated_at : DATETIME <<DEFAULT CURRENT_TIMESTAMP>>
+    --
+    <<FK3>> FOREIGN KEY (subject_id, user_id)
+            REFERENCES subjects (id, user_id) ON DELETE RESTRICT
+    <<IDX1>> idx_assignments_user_due_date (user_id, due_date)
+    <<IDX2>> idx_assignments_user_status (user_id, status)
+}
+
+users ||--o{ subjects : "owns\n(ON DELETE CASCADE)"
+users ||--o{ assignments : "owns\n(ON DELETE CASCADE)"
+subjects ||--o{ assignments : "categorizes\n(ON DELETE RESTRICT)"
+@enduml

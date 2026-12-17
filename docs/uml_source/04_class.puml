@@ -1,0 +1,41 @@
+@startuml
+title Core Domain Model — Class Diagram
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam roundcorner 12
+skinparam ClassBackgroundColor #F8FAFC
+skinparam ClassBorderColor #2563EB
+skinparam ArrowColor #475569
+class User {
+  id: integer
+  name: text
+  email: text
+  password_hash: text
+  --
+  register()
+  log_in()
+}
+class Subject {
+  id: integer
+  subject_name: text
+  subject_code: text
+  --
+  add()
+  edit()
+  delete()
+}
+class Assignment {
+  id: integer
+  title: text
+  due_date: date
+  priority: Low | Medium | High
+  status: Pending | In Progress | Completed
+  --
+  create()
+  update()
+  update_status()
+}
+User "1" --> "0..*" Subject : owns
+User "1" --> "0..*" Assignment : owns
+Subject "1" --> "0..*" Assignment : contains
+@enduml

@@ -1,0 +1,36 @@
+@startuml
+title SQLite Data Model — ER Diagram
+skinparam shadowing false
+skinparam roundcorner 12
+skinparam EntityBackgroundColor #F8FAFC
+skinparam EntityBorderColor #2563EB
+skinparam ArrowColor #475569
+entity users {
+  * id : INTEGER <<PK>>
+  --
+  name : TEXT
+  email : TEXT <<UNIQUE>>
+  password_hash : TEXT
+  created_at : DATETIME
+}
+entity subjects {
+  * id : INTEGER <<PK>>
+  --
+  user_id : INTEGER <<FK>>
+  subject_name : TEXT
+  subject_code : TEXT
+}
+entity assignments {
+  * id : INTEGER <<PK>>
+  --
+  user_id : INTEGER <<FK>>
+  subject_id : INTEGER <<FK>>
+  title : TEXT
+  due_date : DATE
+  priority : TEXT
+  status : TEXT
+}
+users ||--o{ subjects : owns
+users ||--o{ assignments : owns
+subjects ||--o{ assignments : groups
+@enduml

@@ -1,0 +1,24 @@
+@startuml
+title Add Assignment — Activity Diagram
+skinparam shadowing false
+skinparam roundcorner 14
+skinparam ActivityBackgroundColor #F8FAFC
+skinparam ActivityBorderColor #2563EB
+skinparam ActivityDiamondBackgroundColor #FEF3C7
+skinparam ActivityDiamondBorderColor #D97706
+skinparam ArrowColor #475569
+start
+:Student signs in;
+:Open Add Assignment form;
+:Choose subject and enter\ntitle, due date, priority and status;
+:Submit form;
+:Flask verifies session, CSRF token,\ninput values and subject ownership;
+if (Valid?) then (yes)
+  :Save assignment in SQLite;
+  :Show success message and\nupdated assignment list;
+  stop
+else (no)
+  :Show validation error and\nkeep entered values;
+  :Correct the form;
+endif
+@enduml

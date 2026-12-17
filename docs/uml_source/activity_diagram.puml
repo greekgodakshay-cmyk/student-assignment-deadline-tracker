@@ -1,0 +1,62 @@
+@startuml
+title Activity Diagram — Assignment Management Workflow
+skinparam shadowing false
+skinparam dpi 200
+skinparam ActivityBorderColor #1E293B
+skinparam ActivityBackgroundColor #F8FAFC
+skinparam ActivityDiamondBorderColor #1E293B
+skinparam ActivityDiamondBackgroundColor #FEF3C7
+skinparam ArrowColor #334155
+
+start
+
+:Access Application (GET /);
+
+if (Valid authenticated session?) then (no)
+    repeat
+        :Open Login or Register Page\n(GET /login or GET /register);
+        :Submit Credentials & CSRF Token;
+        :Verify Password Hash / Account Details;
+    repeat while (Authentication successful?) is (no)
+    -> yes;
+    :Store user_id & _csrf_token in Session;
+else (yes)
+endif
+
+:View Academic Dashboard (GET /dashboard)\n(Stats, Overdue Alert, Next 7 Days);
+
+if (At least one subject exists?) then (no)
+    :Navigate to /subjects;
+    :Add Subject (POST /subjects/add);
+    :Store Subject in SQLite subjects table;
+else (yes)
+endif
+
+repeat
+    :Open Add Assignment Form (GET /assignments/add);
+    :Select Subject and Enter Title,\nDue Date, Priority, Status, Description;
+    :Submit Form with CSRF Token\n(POST /assignments/add);
+    :Verify CSRF Token & Validate Fields\nand Subject Ownership;
+
+    if (All inputs valid?) then (no)
+        :Flash Validation Errors &\nPreserve Entered Form Values;
+    else (yes)
+        :Insert Record into SQLite\nassignments table;
+        :Flash "Assignment added successfully.";
+        :Redirect to Assignment Listing (GET /assignments);
+        :Search, Filter, Sort, or Open Deadlines (/deadlines);
+
+        if (Update assignment status?) then (yes)
+            :Submit Quick Status Update\n(Pending / In Progress / Completed);
+            :Update status & updated_at in SQLite;
+        else (no)
+        endif
+    endif
+repeat while (Perform another action?) is (yes)
+-> no;
+
+:Click Logout (POST /logout);
+:Clear Session & Redirect to /login;
+
+stop
+@enduml

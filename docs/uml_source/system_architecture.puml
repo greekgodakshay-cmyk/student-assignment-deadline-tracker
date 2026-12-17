@@ -1,0 +1,49 @@
+@startuml
+title System Architecture Diagram — Student Assignment & Deadline Tracker
+top to bottom direction
+skinparam shadowing false
+skinparam dpi 180
+skinparam nodesep 40
+skinparam ranksep 50
+skinparam componentStyle rectangle
+skinparam NodeBorderColor #1E293B
+skinparam NodeBackgroundColor #F8FAFC
+skinparam ComponentBorderColor #1E293B
+skinparam ComponentBackgroundColor #FFFFFF
+skinparam DatabaseBorderColor #1E293B
+skinparam DatabaseBackgroundColor #EFF6FF
+skinparam ArrowColor #334155
+
+actor "Student" as Student
+
+node "Client Tier — Local Web Browser (HTML / CSS / JavaScript)" as ClientTier {
+    component "Jinja2 HTML5 Templates\n(templates/*.html)" as Views
+    component "CSS3 Design System\n(static/css/style.css)" as CSS
+    component "Vanilla JS Validation & Theme\n(static/js/script.js)" as JS
+}
+
+node "Application Tier — Python Flask Backend (http://127.0.0.1:5000)" as AppTier {
+    component "App Config (config.py + .env)\nSECRET_KEY, DATABASE_PATH, DEBUG" as Config
+    component "Flask Web App (app.py)\nAuth, Session, CSRF, Route Handlers" as Flask
+    component "Database Layer (database.py)\nsqlite3 Connection, PRAGMA foreign_keys" as DAL
+}
+
+node "Data Tier — Embedded Local Storage" as DataTier {
+    artifact "schema.sql" as Schema
+    database "SQLite Database\n(instance/assignments.db)" as SQLite {
+        [users]
+        [subjects]
+        [assignments]
+    }
+}
+
+Student --> Views : Interacts via Browser UI
+Views -right-> CSS : Styled by
+Views -left-> JS : Validated by
+
+Views <--> Flask : HTTP GET / POST\n(Session Cookie & CSRF Token)
+Config -right-> Flask : Configures
+Flask --> DAL : Parameterized SQL (?)
+DAL <--> SQLite : Reads / Writes Rows
+DAL ..> Schema : Initializes Schema
+@enduml

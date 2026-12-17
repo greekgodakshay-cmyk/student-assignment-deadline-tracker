@@ -1,0 +1,23 @@
+@startuml
+title Student Assignment Tracker — System Architecture
+top to bottom direction
+skinparam shadowing false
+skinparam roundcorner 12
+skinparam componentStyle rectangle
+skinparam ArrowColor #475569
+actor Student
+rectangle "Web Browser" #EFF6FF {
+  component "HTML templates" as UI
+  component "CSS + JavaScript" as Frontend
+}
+rectangle "Flask Application" #F8FAFC {
+  component "Routes\nAuthentication\nCSRF validation" as App
+  component "Database layer" as DAL
+}
+database "SQLite\nassignments.db" as DB #ECFDF5
+Student --> UI : uses
+UI --> Frontend
+UI <--> App : HTTP requests
+App --> DAL : parameterized queries
+DAL <--> DB : read / write
+@enduml
