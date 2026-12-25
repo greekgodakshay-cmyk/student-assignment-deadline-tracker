@@ -37,8 +37,9 @@
     --radius: 6px;
     --radius-sm: 4px;
     --shadow: 0 1px 2px rgba(17, 17, 17, 0.05);
-    --pattern-image: url("../images/bg-pattern-light.png?v=3");
-    --pattern-opacity: 0.065;
+    --pattern-image: url("../images/lite_mode_background.jpeg?v=1");
+    --pattern-size: 368px 549px;
+    --pattern-opacity: 0.22;
     --font-sans: "Segoe UI", system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif;
 }
 
@@ -75,6 +76,7 @@
     --placeholder: #8E8E8E;
     --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
     --pattern-image: url("../images/bg-pattern-dark.png?v=3");
+    --pattern-size: 368px 717px;
     --pattern-opacity: 0.085;
 }
 
@@ -108,6 +110,7 @@
         --placeholder: #8E8E8E;
         --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
         --pattern-image: url("../images/bg-pattern-dark.png?v=3");
+        --pattern-size: 368px 717px;
         --pattern-opacity: 0.085;
     }
 }
@@ -150,13 +153,14 @@ body::before {
     pointer-events: none;
     background-image: var(--pattern-image);
     background-repeat: repeat;
-    background-size: 368px 717px;
+    background-size: var(--pattern-size, 368px 717px);
     background-position: 0 0;
     opacity: var(--pattern-opacity);
 }
 
 body.auth-page::before {
     background-image: url("../images/bg-pattern-dark.png?v=3");
+    background-size: 368px 717px;
     opacity: 0.06;
 }
 
@@ -2779,53 +2783,17 @@ input[type="file"] {
     width: 100%;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 6px;
+    justify-content: center;
     padding: 0 2px;
 }
 
 .ambient-3d-label {
     font-size: 0.68rem;
     font-weight: 700;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.05em;
     text-transform: uppercase;
     color: var(--gold-ink);
     white-space: nowrap;
-}
-
-.motion-toggle-btn {
-    appearance: none;
-    border: 1px solid var(--border-strong);
-    background-color: var(--surface);
-    color: var(--text-secondary);
-    font-family: inherit;
-    font-size: 0.68rem;
-    font-weight: 600;
-    line-height: 1.2;
-    padding: 3px 8px;
-    border-radius: var(--radius-sm);
-    cursor: pointer;
-    white-space: nowrap;
-}
-
-.motion-toggle-btn:hover {
-    border-color: var(--gold);
-    color: var(--gold-ink);
-}
-
-.motion-toggle-auth {
-    margin-top: 14px;
-    background-color: #1B1B1B;
-    border-color: rgba(201, 164, 76, 0.42);
-    color: #E2C374;
-    font-size: 0.76rem;
-    padding: 5px 12px;
-}
-
-.motion-toggle-auth:hover {
-    background-color: #252525;
-    border-color: var(--gold);
-    color: var(--white);
 }
 
 /* Subtle 3D-inspired depth lift on KPI stat cards when motion is active */
@@ -2860,8 +2828,6 @@ input[type="file"] {
 
     .ambient-3d-meta {
         width: auto;
-        flex-direction: column;
-        align-items: flex-end;
-        gap: 6px;
+        justify-content: flex-end;
     }
 }

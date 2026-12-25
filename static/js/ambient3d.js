@@ -3,29 +3,11 @@
  *
  * Uses simple 3D rotation matrices and perspective projection in plain JavaScript
  * (no Three.js, no WebGL, no CDNs). Adapts automatically to light/dark theme,
- * pauses when the tab is hidden, and respects prefers-reduced-motion while
- * allowing an explicit user toggle saved in localStorage.
+ * pauses when the tab is hidden, and respects prefers-reduced-motion with a
+ * static emblem fallback — no visible player controls.
  */
 (function () {
     "use strict";
-
-    var MOTION_KEY = "sat_motion_pref"; // "auto" | "on" | "off"
-
-    function getMotionPref() {
-        try {
-            var val = window.localStorage.getItem(MOTION_KEY);
-            if (val === "on" || val === "off" || val === "auto") {
-                return val;
-            }
-        } catch (e) {}
-        return "auto";
-    }
-
-    function saveMotionPref(val) {
-        try {
-            window.localStorage.setItem(MOTION_KEY, val);
-        } catch (e) {}
-    }
 
     function osPrefersReduced() {
         try {
@@ -36,37 +18,11 @@
     }
 
     function shouldAnimate() {
-        var pref = getMotionPref();
-        if (pref === "on") {
-            return true;
-        }
-        if (pref === "off") {
-            return false;
-        }
         return !osPrefersReduced();
     }
 
     function syncMotionUI() {
-        var active = shouldAnimate();
-        var pref = getMotionPref();
-        var root = document.documentElement;
-        root.setAttribute("data-motion", active ? "on" : "reduced");
-        root.setAttribute("data-motion-pref", pref);
-
-        var buttons = document.querySelectorAll("[data-motion-toggle]");
-        buttons.forEach(function (btn) {
-            btn.setAttribute("aria-pressed", active ? "true" : "false");
-            var label = btn.getAttribute("data-motion-label") === "short";
-            if (active) {
-                btn.textContent = label ? "Pause" : "Pause Motion";
-                btn.title = "Pause decorative animations";
-            } else {
-                btn.textContent = label ? "Play" : "Play Motion";
-                btn.title = osPrefersReduced() && pref === "auto"
-                    ? "Paused by Windows reduced-motion setting — click to play"
-                    : "Play decorative animations";
-            }
-        });
+        document.documentElement.setAttribute("data-motion", shouldAnimate() ? "on" : "reduced");
     }
 
     // Build icosahedron vertices & edges mathematically (golden ratio)
@@ -362,23 +318,11 @@
             }
         });
 
-        var toggleButtons = document.querySelectorAll("[data-motion-toggle]");
-        toggleButtons.forEach(function (btn) {
-            btn.addEventListener("click", function () {
-                var next = shouldAnimate() ? "off" : "on";
-                saveMotionPref(next);
-                syncMotionUI();
-                controllers.forEach(function (ctrl) { ctrl(); });
-            });
-        });
-
         if (window.matchMedia) {
             var mq = window.matchMedia("(prefers-reduced-motion: reduce)");
             var onChange = function () {
-                if (getMotionPref() === "auto") {
-                    syncMotionUI();
-                    controllers.forEach(function (ctrl) { ctrl(); });
-                }
+                syncMotionUI();
+                controllers.forEach(function (ctrl) { ctrl(); });
             };
             if (typeof mq.addEventListener === "function") {
                 mq.addEventListener("change", onChange);
