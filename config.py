@@ -35,11 +35,45 @@ def _resolve_database_path() -> str:
     return str(path)
 
 
+def _resolve_upload_folder() -> str:
+    raw_path = _clean_env("UPLOAD_FOLDER", "instance/uploads")
+    path = Path(raw_path)
+    if not path.is_absolute():
+        path = BASE_DIR / path
+    return str(path)
+
+
+ALLOWED_ATTACHMENT_EXTENSIONS = frozenset(
+    {
+        "pdf",
+        "png",
+        "jpg",
+        "jpeg",
+        "gif",
+        "webp",
+        "txt",
+        "md",
+        "csv",
+        "doc",
+        "docx",
+        "xls",
+        "xlsx",
+        "ppt",
+        "pptx",
+        "zip",
+    }
+)
+
+
 class Config:
     """Application configuration loaded from environment variables."""
 
     SECRET_KEY = _resolve_secret_key()
     DATABASE_PATH = _resolve_database_path()
+    UPLOAD_FOLDER = _resolve_upload_folder()
+    MAX_CONTENT_LENGTH = 10 * 1024 * 1024  # 10 MB per upload request
+    ALLOWED_ATTACHMENT_EXTENSIONS = ALLOWED_ATTACHMENT_EXTENSIONS
+    DAILY_WORKLOAD_LIMIT_MINUTES = 240  # 4 hours/day default overload threshold
     DEBUG = _clean_env("FLASK_DEBUG", "0").lower() in {"1", "true", "yes"}
 
     SESSION_COOKIE_HTTPONLY = True

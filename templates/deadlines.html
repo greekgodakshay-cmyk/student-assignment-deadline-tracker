@@ -36,7 +36,7 @@
                     <tr class="row-overdue">
                         <td>
                             <div class="assignment-title-cell">
-                                <a href="{{ url_for('edit_assignment', assignment_id=item.id) }}" class="table-title-link">{{ item.title }}</a>
+                                <a href="{{ url_for('assignment_detail', assignment_id=item.id) }}" class="table-title-link">{{ item.title }}</a>
                                 <span class="badge badge-overdue">Overdue</span>
                             </div>
                         </td>
@@ -86,7 +86,7 @@
                     {% for item in upcoming_list %}
                     <tr>
                         <td>
-                            <a href="{{ url_for('edit_assignment', assignment_id=item.id) }}" class="table-title-link">{{ item.title }}</a>
+                            <a href="{{ url_for('assignment_detail', assignment_id=item.id) }}" class="table-title-link">{{ item.title }}</a>
                         </td>
                         <td>{{ item.subject_name }}</td>
                         <td class="tabular-num">{{ item.due_date }}</td>

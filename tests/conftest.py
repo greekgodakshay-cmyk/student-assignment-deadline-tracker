@@ -25,12 +25,13 @@ def db_path(tmp_path: Path) -> str:
 
 
 @pytest.fixture()
-def app(db_path: str):
-    """Create a Flask test app backed by a temporary SQLite database."""
+def app(db_path: str, tmp_path: Path):
+    """Create a Flask test app backed by a temporary SQLite database and uploads dir."""
     test_app = create_app(
         {
             "TESTING": True,
             "DATABASE_PATH": db_path,
+            "UPLOAD_FOLDER": str(tmp_path / "uploads"),
             "SECRET_KEY": "pytest-secret-key-for-tests",
             "SESSION_COOKIE_SECURE": False,
             "DEBUG": False,

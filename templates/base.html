@@ -3,6 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>{% block title %}Student Assignment Tracker{% endblock %}</title>
     <script>
     (function () {
@@ -29,7 +30,7 @@
     <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='images/favicon-32x32.png', v='3') }}">
     <link rel="icon" type="image/png" sizes="16x16" href="{{ url_for('static', filename='images/favicon-16x16.png', v='3') }}">
     <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='images/apple-touch-icon.png', v='3') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='3') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='7') }}">
 </head>
 <body class="{% block body_class %}{% endblock %}">
     <header class="site-header">
@@ -50,10 +51,65 @@
             <nav class="main-nav" aria-label="Primary navigation">
                 {% if current_user %}
                     <a href="{{ url_for('dashboard') }}" class="nav-link {% if request.endpoint == 'dashboard' %}active{% endif %}">Dashboard</a>
+                    <a href="{{ url_for('assignments') }}" class="nav-link {% if request.endpoint in ['assignments', 'add_assignment', 'edit_assignment', 'assignment_detail'] %}active{% endif %}">Assignments</a>
+                    <a href="{{ url_for('calendar_view') }}" class="nav-link {% if request.endpoint == 'calendar_view' %}active{% endif %}">Calendar</a>
                     <a href="{{ url_for('subjects') }}" class="nav-link {% if request.endpoint in ['subjects', 'add_subject', 'edit_subject'] %}active{% endif %}">Subjects</a>
-                    <a href="{{ url_for('assignments') }}" class="nav-link {% if request.endpoint in ['assignments', 'add_assignment', 'edit_assignment'] %}active{% endif %}">Assignments</a>
-                    <a href="{{ url_for('deadlines') }}" class="nav-link {% if request.endpoint == 'deadlines' %}active{% endif %}">Deadlines</a>
+                    <a href="{{ url_for('analytics') }}" class="nav-link {% if request.endpoint == 'analytics' %}active{% endif %}">Analytics</a>
+                    <a href="{{ url_for('focus_timer') }}" class="nav-link {% if request.endpoint == 'focus_timer' %}active{% endif %}">Focus</a>
+
+                    <div class="nav-dropdown" data-dropdown>
+                        <button
+                            type="button"
+                            class="nav-link nav-dropdown-toggle {% if request.endpoint in ['deadlines', 'workload', 'recurring', 'activity_history'] %}active{% endif %}"
+                            aria-expanded="false"
+                            aria-haspopup="menu"
+                            data-dropdown-toggle
+                        >
+                            More <span class="caret" aria-hidden="true">&#9662;</span>
+                        </button>
+                        <div class="dropdown-menu" role="menu" data-dropdown-menu>
+                            <a href="{{ url_for('deadlines') }}" role="menuitem" class="dropdown-item {% if request.endpoint == 'deadlines' %}active{% endif %}">Deadlines</a>
+                            <a href="{{ url_for('workload') }}" role="menuitem" class="dropdown-item {% if request.endpoint == 'workload' %}active{% endif %}">Workload Analysis</a>
+                            <a href="{{ url_for('recurring') }}" role="menuitem" class="dropdown-item {% if request.endpoint == 'recurring' %}active{% endif %}">Recurring Tasks</a>
+                            <a href="{{ url_for('activity_history') }}" role="menuitem" class="dropdown-item {% if request.endpoint == 'activity_history' %}active{% endif %}">Activity History</a>
+                            <span class="dropdown-sep" role="separator"></span>
+                            <a href="{{ url_for('export_pdf_report') }}" role="menuitem" class="dropdown-item">Export PDF Report</a>
+                        </div>
+                    </div>
+
                     <span class="nav-divider" aria-hidden="true"></span>
+
+                    <div class="nav-dropdown notif-dropdown" data-dropdown>
+                        <button
+                            type="button"
+                            class="notif-bell-btn {% if request.endpoint == 'notifications' %}active{% endif %}"
+                            aria-label="Notifications ({{ unread_notification_count }} unread)"
+                            aria-expanded="false"
+                            aria-haspopup="true"
+                            data-dropdown-toggle
+                            title="Notifications"
+                        >
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                                <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+                            </svg>
+                            {% if unread_notification_count > 0 %}
+                                <span class="notif-badge tabular-num">{{ unread_notification_count if unread_notification_count < 100 else '99+' }}</span>
+                            {% endif %}
+                        </button>
+                        <div class="dropdown-menu dropdown-menu-right notif-panel" data-dropdown-menu data-notif-panel data-preview-url="{{ url_for('notifications_preview') }}">
+                            <div class="notif-panel-head">
+                                <strong>Notifications</strong>
+                                <span class="count-pill tabular-num" data-notif-unread-label>{{ unread_notification_count }} unread</span>
+                            </div>
+                            <div data-notif-body>
+                                <p class="notif-empty">Loading notifications...</p>
+                            </div>
+                            <div class="notif-panel-foot">
+                                <a href="{{ url_for('notifications') }}" class="text-link">Open Notification Centre &rarr;</a>
+                            </div>
+                        </div>
+                    </div>
                 {% else %}
                     <a href="{{ url_for('login') }}" class="nav-link {% if request.endpoint == 'login' %}active{% endif %}">Login</a>
                     <a href="{{ url_for('register') }}" class="nav-link {% if request.endpoint == 'register' %}active{% endif %}">Register</a>
@@ -96,10 +152,10 @@
 
     <footer class="site-footer">
         <div class="container">
-            <p>Student Assignment Tracker &middot; Academic Deadline &amp; Coursework Workspace</p>
+            <p>Student Assignment Tracker &middot; 100% Local Academic Deadline &amp; Productivity Workspace</p>
         </div>
     </footer>
 
-    <script src="{{ url_for('static', filename='js/script.js', v='3') }}" defer></script>
+    <script src="{{ url_for('static', filename='js/script.js', v='4') }}" defer></script>
 </body>
 </html>

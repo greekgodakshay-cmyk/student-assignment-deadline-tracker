@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% block title %}Analytics &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+{% set s = analytics.stats %}
+<div class="page-head">
+    <div>
+        <h1>Progress Analytics</h1>
+        <p class="muted">Subject-wise completion, priority mix, and 8-week productivity trends rendered locally with SVG.</p>
+    </div>
+    <div class="page-actions">
+        <a href="{{ url_for('export_pdf_report') }}" class="btn btn-primary">Download Overall PDF</a>
+        <a href="{{ url_for('workload') }}" class="btn btn-outline">Workload Analysis</a>
+    </div>
+</div>
+
+<section class="stats-grid" aria-label="Analytics summary">
+    <article class="stat-card">
+        <span class="stat-label">Total</span>
+        <strong class="stat-value tabular-num">{{ s.total }}</strong>
+    </article>
+    <article class="stat-card stat-completed">
+        <span class="stat-label">Completed</span>
+        <strong class="stat-value tabular-num">{{ s.completed }}</strong>
+    </article>
+    <article class="stat-card stat-pending">
+        <span class="stat-label">Pending / In Progress</span>
+        <strong class="stat-value tabular-num">{{ s.pending + s.in_progress }}</strong>
+    </article>
+    <article class="stat-card stat-overdue {% if s.overdue > 0 %}has-overdue{% endif %}">
+        <span class="stat-label">Overdue</span>
+        <strong class="stat-value tabular-num">{{ s.overdue }}</strong>
+    </article>
+    <article class="stat-card stat-progress">
+        <span class="stat-label">Completion Rate</span>
+        <strong class="stat-value tabular-num">{{ s.completion_pct }}%</strong>
+    </article>
+</section>
+
+<div class="analytics-grid">
+    <section class="card section-card">
+        <div class="section-head">
+            <h2>Weekly Productivity (Last 8 Weeks)</h2>
+            <span class="count-pill tabular-num">{{ s.focus_sessions }} focus sessions &middot; {{ s.focus_label }}</span>
+        </div>
+        <div class="svg-chart-wrap">
+            {% set max_w = analytics.max_weekly_completed %}
+            <svg viewBox="0 0 560 220" class="chart-svg" role="img" aria-label="Weekly completed assignments bar chart">
+                {% for gline in [0, 0.25, 0.5, 0.75, 1] %}
+                    {% set gy = 178 - (gline * 140) %}
+                    <line x1="36" y1="{{ gy }}" x2="544" y2="{{ gy }}" class="chart-grid-line"></line>
+                {% endfor %}
+                {% for w in analytics.weekly %}
+                    {% set bx = 46 + loop.index0 * 62 %}
+                    {% set bh = ((w.completed / max_w) * 136)|round(1) if max_w > 0 else 0 %}
+                    {% set by = 178 - bh %}
+                    <g>
+                        <rect x="{{ bx }}" y="{{ by }}" width="38" height="{{ bh if bh > 0 else 2 }}" rx="3" class="chart-bar-gold {% if w.completed == 0 %}is-zero{% endif %}"></rect>
+                        <text x="{{ bx + 19 }}" y="{{ by - 6 }}" text-anchor="middle" class="chart-value-label">{{ w.completed }}</text>
+                        <text x="{{ bx + 19 }}" y="198" text-anchor="middle" class="chart-axis-label">{{ w.label }}</text>
+                    </g>
+                {% endfor %}
+            </svg>
+        </div>
+    </section>
+
+    <section class="card section-card">
+        <div class="section-head">
+            <h2>Priority Breakdown</h2>
+            <span class="count-pill tabular-num">{{ s.remaining_label }} remaining</span>
+        </div>
+        {% set total_p = analytics.priorities.High + analytics.priorities.Medium + analytics.priorities.Low %}
+        <div class="donut-layout">
+            {% set c = 2 * 3.14159 * 54 %}
+            {% set h_len = (analytics.priorities.High / total_p * c) if total_p > 0 else 0 %}
+            {% set m_len = (analytics.priorities.Medium / total_p * c) if total_p > 0 else 0 %}
+            {% set l_len = (analytics.priorities.Low / total_p * c) if total_p > 0 else 0 %}
+            <svg viewBox="0 0 150 150" class="donut-svg" role="img" aria-label="Assignment priority distribution">
+                <circle cx="75" cy="75" r="54" fill="none" stroke-width="18" class="donut-track"></circle>
+                {% if total_p > 0 %}
+                    <circle cx="75" cy="75" r="54" fill="none" stroke-width="18" class="donut-high"
+                        stroke-dasharray="{{ h_len }} {{ c }}" stroke-dashoffset="0" transform="rotate(-90 75 75)"></circle>
+                    <circle cx="75" cy="75" r="54" fill="none" stroke-width="18" class="donut-medium"
+                        stroke-dasharray="{{ m_len }} {{ c }}" stroke-dashoffset="{{ -h_len }}" transform="rotate(-90 75 75)"></circle>
+                    <circle cx="75" cy="75" r="54" fill="none" stroke-width="18" class="donut-low"
+                        stroke-dasharray="{{ l_len }} {{ c }}" stroke-dashoffset="{{ -(h_len + m_len) }}" transform="rotate(-90 75 75)"></circle>
+                {% endif %}
+                <text x="75" y="72" text-anchor="middle" class="donut-center-value">{{ s.completion_pct }}%</text>
+                <text x="75" y="90" text-anchor="middle" class="donut-center-sub">completed</text>
+            </svg>
+            <ul class="donut-legend">
+                <li><span class="legend-dot tone-overdue"></span> High: <strong class="tabular-num">{{ analytics.priorities.High }}</strong></li>
+                <li><span class="legend-dot tone-in-progress"></span> Medium: <strong class="tabular-num">{{ analytics.priorities.Medium }}</strong></li>
+                <li><span class="legend-dot tone-pending"></span> Low: <strong class="tabular-num">{{ analytics.priorities.Low }}</strong></li>
+            </ul>
+        </div>
+    </section>
+</div>
+
+<section class="card section-card">
+    <div class="section-head">
+        <h2>Subject-Wise Completion &amp; Reports</h2>
+    </div>
+    {% if analytics.subjects %}
+        <div class="subject-bars-list">
+            {% for sub in analytics.subjects %}
+            <div class="subject-bar-row">
+                <div class="subject-bar-meta">
+                    <div>
+                        <strong>{{ sub.subject_name }}</strong>
+                        {% if sub.subject_code %}
+                            <span class="subject-code-tag">{{ sub.subject_code }}</span>
+                        {% endif %}
+                    </div>
+                    <div class="subject-bar-stats tabular-num">
+                        <span>{{ sub.completed }}/{{ sub.total }} done ({{ sub.completion_pct }}%)</span>
+                        {% if sub.overdue > 0 %}
+                            <span class="overdue-text">{{ sub.overdue }} overdue</span>
+                        {% endif %}
+                        <a href="{{ url_for('export_pdf_report', subject_id=sub.id) }}" class="btn btn-outline btn-sm">PDF</a>
+                    </div>
+                </div>
+                <div class="progress-track" role="progressbar" aria-valuenow="{{ sub.completion_pct }}" aria-valuemin="0" aria-valuemax="100">
+                    <div class="progress-fill" style="width: {{ sub.completion_pct }}%;"></div>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    {% else %}
+        <p class="empty-state">Add subjects and assignments to view subject-wise analytics.</p>
+    {% endif %}
+</section>
+{% endblock %}

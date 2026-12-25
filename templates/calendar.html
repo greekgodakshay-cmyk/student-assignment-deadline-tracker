@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}Calendar &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1>Assignment Calendar</h1>
+        <p class="muted">Monthly view of deadlines with color-coded status indicators.</p>
+    </div>
+    <div class="page-actions">
+        <a href="{{ url_for('calendar_view', year=cal.prev_year, month=cal.prev_month) }}" class="btn btn-outline btn-sm">&larr; Prev</a>
+        <a href="{{ url_for('calendar_view') }}" class="btn btn-outline btn-sm">Today</a>
+        <a href="{{ url_for('calendar_view', year=cal.next_year, month=cal.next_month) }}" class="btn btn-outline btn-sm">Next &rarr;</a>
+        <a href="{{ url_for('add_assignment') }}" class="btn btn-primary btn-sm">+ New Assignment</a>
+    </div>
+</div>
+
+<section class="card section-card">
+    <div class="section-head calendar-head">
+        <h2>{{ cal.month_name }} {{ cal.year }} <span class="count-pill tabular-num">{{ cal.month_total }} due</span></h2>
+        <div class="calendar-legend" aria-label="Status legend">
+            <span class="legend-item"><span class="legend-dot tone-overdue"></span> Overdue</span>
+            <span class="legend-item"><span class="legend-dot tone-in-progress"></span> In Progress</span>
+            <span class="legend-item"><span class="legend-dot tone-pending"></span> Pending</span>
+            <span class="legend-item"><span class="legend-dot tone-completed"></span> Completed</span>
+        </div>
+    </div>
+
+    <div class="calendar-scroll">
+        <div class="calendar-grid" role="grid" aria-label="{{ cal.month_name }} {{ cal.year }}">
+            <div class="cal-weekday" role="columnheader">Sun</div>
+            <div class="cal-weekday" role="columnheader">Mon</div>
+            <div class="cal-weekday" role="columnheader">Tue</div>
+            <div class="cal-weekday" role="columnheader">Wed</div>
+            <div class="cal-weekday" role="columnheader">Thu</div>
+            <div class="cal-weekday" role="columnheader">Fri</div>
+            <div class="cal-weekday" role="columnheader">Sat</div>
+
+            {% for week in cal.weeks %}
+                {% for cell in week %}
+                <div class="cal-cell {% if not cell.in_month %}is-outside{% endif %} {% if cell.is_today %}is-today{% endif %}" role="gridcell">
+                    <div class="cal-cell-head">
+                        <span class="cal-day-num tabular-num">{{ cell.day }}</span>
+                        <a href="{{ url_for('add_assignment', due_date=cell.date) }}" class="cal-add-link" title="Add assignment due {{ cell.date }}" aria-label="Add assignment due {{ cell.date }}">+</a>
+                    </div>
+                    <div class="cal-events">
+                        {% for item in cell.entries %}
+                            <a
+                                href="{{ url_for('assignment_detail', assignment_id=item.id) }}"
+                                class="cal-event tone-{{ item.tone }}"
+                                title="{{ item.title }} ({{ item.subject_name }} - {{ item.priority }} - {{ item.status }})"
+                            >
+                                {{ item.title }}
+                            </a>
+                        {% endfor %}
+                    </div>
+                </div>
+                {% endfor %}
+            {% endfor %}
+        </div>
+    </div>
+</section>
+{% endblock %}

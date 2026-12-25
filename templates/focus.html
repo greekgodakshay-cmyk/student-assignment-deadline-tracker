@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+{% block title %}Study Focus Timer &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1>Study Focus Timer</h1>
+        <p class="muted">Assignment-linked Pomodoro timer with automatic local session tracking and duplicate prevention.</p>
+    </div>
+    <div class="page-actions">
+        <a href="{{ url_for('analytics') }}" class="btn btn-outline">Analytics</a>
+        <a href="{{ url_for('assignments') }}" class="btn btn-outline">Assignments</a>
+    </div>
+</div>
+
+<div class="focus-layout">
+    <section class="card section-card focus-timer-card" data-focus-timer data-save-url="{{ url_for('record_focus_session') }}">
+        <div class="focus-mode-tabs" role="tablist" aria-label="Timer mode">
+            <button type="button" class="mode-tab is-active" data-mode="focus" data-minutes="25" role="tab" aria-selected="true">Focus (25m)</button>
+            <button type="button" class="mode-tab" data-mode="short_break" data-minutes="5" role="tab" aria-selected="false">Short Break (5m)</button>
+            <button type="button" class="mode-tab" data-mode="long_break" data-minutes="15" role="tab" aria-selected="false">Long Break (15m)</button>
+        </div>
+
+        <div class="timer-ring-wrap">
+            <svg viewBox="0 0 220 220" class="timer-ring-svg" aria-hidden="true">
+                <circle cx="110" cy="110" r="96" fill="none" stroke-width="10" class="timer-ring-track"></circle>
+                <circle cx="110" cy="110" r="96" fill="none" stroke-width="10" class="timer-ring-progress"
+                    id="timer-ring-progress" stroke-dasharray="603.19" stroke-dashoffset="0" transform="rotate(-90 110 110)"></circle>
+            </svg>
+            <div class="timer-center">
+                <span class="timer-mode-label" id="timer-mode-label">Focus Session</span>
+                <strong class="timer-display tabular-num" id="timer-display" aria-live="off">25:00</strong>
+                <span class="muted small" id="timer-status-text">Ready to begin</span>
+            </div>
+        </div>
+
+        <div class="focus-config-grid">
+            <div class="form-group">
+                <label for="focus-assignment-select">Linked Assignment</label>
+                <select id="focus-assignment-select" name="assignment_id">
+                    <option value="">General Study (No assignment)</option>
+                    {% for a in active_assignments %}
+                        <option value="{{ a.id }}" {% if selected_assignment_id == (a.id|string) %}selected{% endif %}>
+                            {{ a.title }} ({{ a.subject_name }} &middot; Due {{ a.due_date }})
+                        </option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-group">
+                <label for="focus-custom-minutes">Custom Minutes</label>
+                <input type="number" id="focus-custom-minutes" min="1" max="120" value="25">
+            </div>
+        </div>
+
+        <div class="focus-controls">
+            <button type="button" class="btn btn-primary" id="timer-start-btn">Start</button>
+            <button type="button" class="btn btn-outline" id="timer-pause-btn" disabled>Pause</button>
+            <button type="button" class="btn btn-outline" id="timer-reset-btn">Reset</button>
+            <button type="button" class="btn btn-outline" id="timer-complete-btn" title="Save completed session now">Complete &amp; Log</button>
+        </div>
+        <p class="focus-feedback muted small" id="timer-feedback" role="status" aria-live="polite"></p>
+    </section>
+
+    <div class="focus-side-col">
+        <section class="stats-grid stats-grid-2">
+            <article class="stat-card stat-progress">
+                <span class="stat-label">Focus Sessions</span>
+                <strong class="stat-value tabular-num" id="focus-session-count">{{ totals.session_count }}</strong>
+            </article>
+            <article class="stat-card stat-completed">
+                <span class="stat-label">Total Study Time</span>
+                <strong class="stat-value tabular-num" id="focus-total-time">{{ totals.total_minutes|duration_label }}</strong>
+            </article>
+        </section>
+
+        <section class="card section-card">
+            <div class="section-head">
+                <h2>Recent Sessions</h2>
+            </div>
+            {% if sessions %}
+                <ul class="session-history-list">
+                    {% for fs in sessions %}
+                    <li class="session-history-item">
+                        <div>
+                            <div class="session-title-row">
+                                <span class="badge badge-status-{{ 'completed' if fs.mode == 'focus' else 'in-progress' }}">
+                                    {{ fs.mode|replace('_', ' ')|title }}
+                                </span>
+                                <strong class="tabular-num">{{ fs.duration_minutes }} min</strong>
+                                {% if fs.assignment_id and fs.assignment_title %}
+                                    <a href="{{ url_for('assignment_detail', assignment_id=fs.assignment_id) }}" class="table-title-link">{{ fs.assignment_title }}</a>
+                                {% else %}
+                                    <span class="muted">General Study</span>
+                                {% endif %}
+                            </div>
+                            <span class="muted small tabular-num">{{ fs.completed_at }}{% if fs.subject_name %} &middot; {{ fs.subject_name }}{% endif %}</span>
+                        </div>
+                        <form
+                            action="{{ url_for('delete_focus_session', session_id=fs.id) }}"
+                            method="post"
+                            class="inline-form"
+                            data-confirm="Remove this focus session record?"
+                        >
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="btn btn-outline btn-sm">Remove</button>
+                        </form>
+                    </li>
+                    {% endfor %}
+                </ul>
+            {% else %}
+                <p class="empty-state">Complete a Pomodoro session to start tracking your study time.</p>
+            {% endif %}
+        </section>
+    </div>
+</div>
+{% endblock %}

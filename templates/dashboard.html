@@ -9,7 +9,8 @@
     </div>
     <div class="page-actions">
         <a href="{{ url_for('add_assignment') }}" class="btn btn-primary">+ New Assignment</a>
-        <a href="{{ url_for('subjects') }}" class="btn btn-outline">Manage Subjects</a>
+        <a href="{{ url_for('focus_timer') }}" class="btn btn-outline">Focus Timer</a>
+        <a href="{{ url_for('export_pdf_report') }}" class="btn btn-outline">PDF Report</a>
     </div>
 </div>
 
@@ -41,7 +42,7 @@
 <section class="card completion-strip" aria-label="Completion progress">
     <div class="completion-meta">
         <span class="completion-label">Completion Progress</span>
-        <span class="completion-numbers tabular-num">{{ stats.completed }} of {{ stats.total }} completed ({{ completion_pct }}%)</span>
+        <span class="completion-numbers tabular-num">{{ stats.completed }} of {{ stats.total }} completed ({{ completion_pct }}%) &middot; Focus logged: {{ focus_total_minutes|duration_label }}</span>
     </div>
     <div class="progress-track" role="progressbar" aria-valuenow="{{ completion_pct }}" aria-valuemin="0" aria-valuemax="100">
         <div class="progress-fill" style="width: {{ completion_pct }}%;"></div>
@@ -75,7 +76,7 @@
                 <tr class="row-overdue">
                     <td>
                         <div class="assignment-title-cell">
-                            <a href="{{ url_for('edit_assignment', assignment_id=item.id) }}" class="table-title-link">{{ item.title }}</a>
+                            <a href="{{ url_for('assignment_detail', assignment_id=item.id) }}" class="table-title-link">{{ item.title }}</a>
                             <span class="badge badge-overdue">Overdue</span>
                         </div>
                     </td>
@@ -91,6 +92,48 @@
     </div>
 </section>
 {% endif %}
+
+<div class="dashboard-split">
+    <section class="card section-card">
+        <div class="section-head">
+            <div class="section-title-group">
+                <h2>Recommended Next Tasks</h2>
+                <span class="count-pill count-pill-gold tabular-num">Top {{ recommendations|length }}</span>
+            </div>
+            <a href="{{ url_for('workload') }}" class="text-link">Workload view &rarr;</a>
+        </div>
+        {% if recommendations %}
+            <ul class="rec-list">
+                {% for rec in recommendations %}
+                <li class="rec-item {% if rec.is_overdue %}is-overdue{% endif %}">
+                    <div class="rec-score tabular-num" title="Urgency score">{{ rec.score }}</div>
+                    <div class="rec-body">
+                        <div class="rec-title-row">
+                            <a href="{{ url_for('assignment_detail', assignment_id=rec.id) }}" class="table-title-link">{{ rec.title }}</a>
+                            <span class="badge badge-priority-{{ rec.priority|lower }}">{{ rec.priority }}</span>
+                        </div>
+                        <p class="rec-meta">{{ rec.subject_name }} &middot; Due <span class="tabular-num">{{ rec.due_date }}</span></p>
+                        <p class="rec-reason">{{ rec.reason }}</p>
+                    </div>
+                    <a href="{{ url_for('focus_timer', assignment_id=rec.id) }}" class="btn btn-outline btn-sm">Focus</a>
+                </li>
+                {% endfor %}
+            </ul>
+        {% else %}
+            <p class="empty-state">All assignments are completed. Great work!</p>
+        {% endif %}
+    </section>
+
+    <section class="card section-card" data-recent-activity data-url="{{ url_for('recent_activity_json') }}">
+        <div class="section-head">
+            <h2>Recent Activity</h2>
+            <a href="{{ url_for('activity_history') }}" class="text-link">Full log &rarr;</a>
+        </div>
+        <div data-activity-body>
+            <p class="empty-state">View your timestamped coursework history in the Activity Log.</p>
+        </div>
+    </section>
+</div>
 
 <section class="card section-card">
     <div class="section-head">
@@ -119,7 +162,7 @@
                     {% for item in upcoming %}
                     <tr>
                         <td>
-                            <a href="{{ url_for('edit_assignment', assignment_id=item.id) }}" class="table-title-link">{{ item.title }}</a>
+                            <a href="{{ url_for('assignment_detail', assignment_id=item.id) }}" class="table-title-link">{{ item.title }}</a>
                         </td>
                         <td>
                             <span>{{ item.subject_name }}</span>

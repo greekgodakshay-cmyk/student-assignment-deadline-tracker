@@ -225,5 +225,441 @@
                 }
             });
         });
+
+        // Header dropdown menus ("More" & Notification Bell)
+        var dropdowns = document.querySelectorAll("[data-dropdown]");
+        function closeAllDropdowns(except) {
+            dropdowns.forEach(function (dd) {
+                if (dd !== except) {
+                    dd.classList.remove("is-open");
+                    var btn = dd.querySelector("[data-dropdown-toggle]");
+                    if (btn) {
+                        btn.setAttribute("aria-expanded", "false");
+                    }
+                }
+            });
+        }
+        function getCsrfTokenGlobal() {
+            var meta = document.querySelector('meta[name="csrf-token"]');
+            return meta ? meta.getAttribute("content") : "";
+        }
+        function loadNotificationPreview(panel) {
+            var url = panel.getAttribute("data-preview-url");
+            var body = panel.querySelector("[data-notif-body]");
+            var badge = panel.querySelector("[data-notif-unread-label]");
+            if (!url || !body) {
+                return;
+            }
+            fetch(url, { headers: { Accept: "application/json" } })
+                .then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (data) {
+                    if (!data) {
+                        return;
+                    }
+                    if (badge) {
+                        badge.textContent = data.unread_count + " unread";
+                    }
+                    body.textContent = "";
+                    if (!data.items || !data.items.length) {
+                        var empty = document.createElement("p");
+                        empty.className = "notif-empty";
+                        empty.textContent = "You are all caught up.";
+                        body.appendChild(empty);
+                        return;
+                    }
+                    var ul = document.createElement("ul");
+                    ul.className = "notif-mini-list";
+                    data.items.forEach(function (n) {
+                        var li = document.createElement("li");
+                        li.className = "notif-mini-item kind-" + n.kind + (n.is_read ? "" : " is-unread");
+                        var content = document.createElement("div");
+                        content.className = "notif-mini-body";
+                        if (n.assignment_id) {
+                            var a = document.createElement("a");
+                            a.href = "/assignments/" + encodeURIComponent(n.assignment_id);
+                            a.className = "notif-mini-title";
+                            a.textContent = n.title;
+                            content.appendChild(a);
+                        } else {
+                            var sp = document.createElement("span");
+                            sp.className = "notif-mini-title";
+                            sp.textContent = n.title;
+                            content.appendChild(sp);
+                        }
+                        var msg = document.createElement("span");
+                        msg.className = "notif-mini-msg";
+                        msg.textContent = n.message;
+                        content.appendChild(msg);
+                        li.appendChild(content);
+                        if (!n.is_read) {
+                            var f = document.createElement("form");
+                            f.action = "/notifications/" + encodeURIComponent(n.id) + "/read";
+                            f.method = "post";
+                            f.className = "inline-form";
+                            var hid = document.createElement("input");
+                            hid.type = "hidden";
+                            hid.name = "csrf_token";
+                            hid.value = getCsrfTokenGlobal();
+                            var next = document.createElement("input");
+                            next.type = "hidden";
+                            next.name = "next_url";
+                            next.value = window.location.pathname + window.location.search;
+                            var b = document.createElement("button");
+                            b.type = "submit";
+                            b.className = "btn-icon-read";
+                            b.title = "Mark as read";
+                            b.setAttribute("aria-label", "Mark notification as read");
+                            b.textContent = "\u2713";
+                            f.appendChild(hid);
+                            f.appendChild(next);
+                            f.appendChild(b);
+                            li.appendChild(f);
+                        }
+                        ul.appendChild(li);
+                    });
+                    body.appendChild(ul);
+                })
+                .catch(function () {});
+        }
+        dropdowns.forEach(function (dd) {
+            var toggle = dd.querySelector("[data-dropdown-toggle]");
+            if (!toggle) {
+                return;
+            }
+            toggle.addEventListener("click", function (event) {
+                event.stopPropagation();
+                var willOpen = !dd.classList.contains("is-open");
+                closeAllDropdowns(dd);
+                dd.classList.toggle("is-open", willOpen);
+                toggle.setAttribute("aria-expanded", willOpen ? "true" : "false");
+                if (willOpen) {
+                    var notifPanel = dd.querySelector("[data-notif-panel]");
+                    if (notifPanel) {
+                        loadNotificationPreview(notifPanel);
+                    }
+                }
+            });
+        });
+
+        // Dashboard Recent Activity loader (safe textContent rendering)
+        var activityCard = document.querySelector("[data-recent-activity]");
+        if (activityCard) {
+            var actUrl = activityCard.getAttribute("data-url");
+            var actBody = activityCard.querySelector("[data-activity-body]");
+            if (actUrl && actBody) {
+                fetch(actUrl, { headers: { Accept: "application/json" } })
+                    .then(function (r) { return r.ok ? r.json() : null; })
+                    .then(function (data) {
+                        if (!data || !data.items || !data.items.length) {
+                            return;
+                        }
+                        var ul = document.createElement("ul");
+                        ul.className = "activity-compact";
+                        data.items.forEach(function (ev) {
+                            var li = document.createElement("li");
+                            li.className = "activity-compact-item";
+                            var dot = document.createElement("span");
+                            dot.className = "activity-dot";
+                            dot.setAttribute("aria-hidden", "true");
+                            var wrap = document.createElement("div");
+                            var p = document.createElement("p");
+                            p.className = "activity-text";
+                            p.textContent = ev.description;
+                            var tm = document.createElement("span");
+                            tm.className = "activity-time tabular-num";
+                            tm.textContent = ev.created_at;
+                            wrap.appendChild(p);
+                            wrap.appendChild(tm);
+                            li.appendChild(dot);
+                            li.appendChild(wrap);
+                            ul.appendChild(li);
+                        });
+                        actBody.textContent = "";
+                        actBody.appendChild(ul);
+                    })
+                    .catch(function () {});
+            }
+        }
+        document.addEventListener("click", function (event) {
+            var inside = false;
+            dropdowns.forEach(function (dd) {
+                if (dd.contains(event.target)) {
+                    inside = true;
+                }
+            });
+            if (!inside) {
+                closeAllDropdowns(null);
+            }
+        });
+        document.addEventListener("keydown", function (event) {
+            if (event.key === "Escape") {
+                closeAllDropdowns(null);
+            }
+        });
+
+        // Study Focus Timer (Pomodoro) with local chime & deduplicated persistence
+        var timerRoot = document.querySelector("[data-focus-timer]");
+        if (timerRoot) {
+            initFocusTimer(timerRoot);
+        }
     });
+
+    function playCompletionChime() {
+        try {
+            var AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) {
+                return;
+            }
+            var ctx = new AudioCtx();
+            var osc = ctx.createOscillator();
+            var gain = ctx.createGain();
+            osc.type = "sine";
+            osc.frequency.setValueAtTime(587.33, ctx.currentTime);
+            osc.frequency.setValueAtTime(880, ctx.currentTime + 0.16);
+            gain.gain.setValueAtTime(0.08, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.55);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.55);
+        } catch (e) {}
+    }
+
+    function generateSessionKey() {
+        if (window.crypto && typeof window.crypto.randomUUID === "function") {
+            return window.crypto.randomUUID();
+        }
+        return "sess-" + Date.now() + "-" + Math.random().toString(16).slice(2);
+    }
+
+    function formatClock(totalSeconds) {
+        var clamped = Math.max(0, Math.floor(totalSeconds));
+        var mins = Math.floor(clamped / 60);
+        var secs = clamped % 60;
+        return (mins < 10 ? "0" : "") + mins + ":" + (secs < 10 ? "0" : "") + secs;
+    }
+
+    function initFocusTimer(root) {
+        var saveUrl = root.getAttribute("data-save-url");
+        var displayEl = document.getElementById("timer-display");
+        var modeLabelEl = document.getElementById("timer-mode-label");
+        var statusEl = document.getElementById("timer-status-text");
+        var feedbackEl = document.getElementById("timer-feedback");
+        var ringEl = document.getElementById("timer-ring-progress");
+        var startBtn = document.getElementById("timer-start-btn");
+        var pauseBtn = document.getElementById("timer-pause-btn");
+        var resetBtn = document.getElementById("timer-reset-btn");
+        var completeBtn = document.getElementById("timer-complete-btn");
+        var assignSelect = document.getElementById("focus-assignment-select");
+        var customMinInput = document.getElementById("focus-custom-minutes");
+        var modeTabs = root.querySelectorAll(".mode-tab");
+        var circumference = 2 * Math.PI * 96;
+
+        var modeNames = {
+            focus: "Focus Session",
+            short_break: "Short Break",
+            long_break: "Long Break",
+        };
+
+        var state = {
+            mode: "focus",
+            durationMinutes: 25,
+            remainingSeconds: 25 * 60,
+            running: false,
+            intervalId: null,
+            sessionKey: generateSessionKey(),
+            savedForKey: false,
+        };
+
+        function updateUI() {
+            displayEl.textContent = formatClock(state.remainingSeconds);
+            modeLabelEl.textContent = modeNames[state.mode] || "Focus Session";
+            var total = Math.max(1, state.durationMinutes * 60);
+            var progress = 1 - state.remainingSeconds / total;
+            ringEl.style.strokeDasharray = circumference.toFixed(2);
+            ringEl.style.strokeDashoffset = (circumference * (1 - progress)).toFixed(2);
+            startBtn.textContent = state.running ? "Running..." : (state.remainingSeconds < total ? "Resume" : "Start");
+            startBtn.disabled = state.running;
+            pauseBtn.disabled = !state.running;
+            if (state.running) {
+                document.title = formatClock(state.remainingSeconds) + " — Focus Timer";
+            }
+        }
+
+        function stopTicking() {
+            if (state.intervalId !== null) {
+                window.clearInterval(state.intervalId);
+                state.intervalId = null;
+            }
+            state.running = false;
+        }
+
+        function setFeedback(text) {
+            if (feedbackEl) {
+                feedbackEl.textContent = text;
+            }
+        }
+
+        function getCsrfToken() {
+            var meta = document.querySelector('meta[name="csrf-token"]');
+            return meta ? meta.getAttribute("content") : "";
+        }
+
+        function recordSession(manual) {
+            if (state.savedForKey) {
+                setFeedback("This session has already been logged.");
+                return;
+            }
+            state.savedForKey = true;
+            var payload = {
+                mode: state.mode,
+                duration_minutes: state.durationMinutes,
+                assignment_id: assignSelect ? assignSelect.value : "",
+                client_session_key: state.sessionKey,
+            };
+            fetch(saveUrl, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "X-CSRFToken": getCsrfToken(),
+                },
+                body: JSON.stringify(payload),
+            })
+                .then(function (resp) {
+                    return resp.json().then(function (body) {
+                        return { ok: resp.ok, body: body };
+                    });
+                })
+                .then(function (result) {
+                    if (!result.ok) {
+                        state.savedForKey = false;
+                        setFeedback(result.body.error || "Could not save focus session.");
+                        return;
+                    }
+                    if (!manual) {
+                        playCompletionChime();
+                    }
+                    var countEl = document.getElementById("focus-session-count");
+                    var totalEl = document.getElementById("focus-total-time");
+                    if (countEl) {
+                        countEl.textContent = result.body.session_count;
+                    }
+                    if (totalEl) {
+                        totalEl.textContent = result.body.total_label;
+                    }
+                    statusEl.textContent = "Session completed & saved";
+                    setFeedback(
+                        result.body.duplicate
+                            ? "Duplicate prevented — session was already saved."
+                            : "Saved " + state.durationMinutes + "m " + (modeNames[state.mode] || "session") + ". Reloading history..."
+                    );
+                    if (!result.body.duplicate) {
+                        window.setTimeout(function () {
+                            window.location.reload();
+                        }, 900);
+                    }
+                })
+                .catch(function () {
+                    state.savedForKey = false;
+                    setFeedback("Network error saving session locally. Please retry.");
+                });
+        }
+
+        modeTabs.forEach(function (tab) {
+            tab.addEventListener("click", function () {
+                stopTicking();
+                modeTabs.forEach(function (t) {
+                    t.classList.remove("is-active");
+                    t.setAttribute("aria-selected", "false");
+                });
+                tab.classList.add("is-active");
+                tab.setAttribute("aria-selected", "true");
+                state.mode = tab.getAttribute("data-mode") || "focus";
+                state.durationMinutes = parseInt(tab.getAttribute("data-minutes"), 10) || 25;
+                state.remainingSeconds = state.durationMinutes * 60;
+                state.sessionKey = generateSessionKey();
+                state.savedForKey = false;
+                if (customMinInput) {
+                    customMinInput.value = String(state.durationMinutes);
+                }
+                statusEl.textContent = "Ready to begin";
+                setFeedback("");
+                updateUI();
+            });
+        });
+
+        if (customMinInput) {
+            customMinInput.addEventListener("change", function () {
+                if (state.running) {
+                    return;
+                }
+                var parsed = parseInt(customMinInput.value, 10);
+                if (isNaN(parsed) || parsed < 1) {
+                    parsed = 1;
+                } else if (parsed > 120) {
+                    parsed = 120;
+                }
+                customMinInput.value = String(parsed);
+                state.durationMinutes = parsed;
+                state.remainingSeconds = parsed * 60;
+                state.sessionKey = generateSessionKey();
+                state.savedForKey = false;
+                statusEl.textContent = "Ready to begin";
+                updateUI();
+            });
+        }
+
+        startBtn.addEventListener("click", function () {
+            if (state.running) {
+                return;
+            }
+            if (state.remainingSeconds <= 0) {
+                state.remainingSeconds = state.durationMinutes * 60;
+                state.sessionKey = generateSessionKey();
+                state.savedForKey = false;
+            }
+            state.running = true;
+            statusEl.textContent = "In progress...";
+            setFeedback("");
+            state.intervalId = window.setInterval(function () {
+                state.remainingSeconds -= 1;
+                if (state.remainingSeconds <= 0) {
+                    state.remainingSeconds = 0;
+                    stopTicking();
+                    updateUI();
+                    recordSession(false);
+                    return;
+                }
+                updateUI();
+            }, 1000);
+            updateUI();
+        });
+
+        pauseBtn.addEventListener("click", function () {
+            stopTicking();
+            statusEl.textContent = "Paused";
+            updateUI();
+        });
+
+        resetBtn.addEventListener("click", function () {
+            stopTicking();
+            state.remainingSeconds = state.durationMinutes * 60;
+            state.sessionKey = generateSessionKey();
+            state.savedForKey = false;
+            statusEl.textContent = "Ready to begin";
+            setFeedback("");
+            document.title = "Study Focus Timer — Student Assignment Tracker";
+            updateUI();
+        });
+
+        completeBtn.addEventListener("click", function () {
+            stopTicking();
+            state.remainingSeconds = 0;
+            updateUI();
+            recordSession(true);
+        });
+
+        updateUI();
+    }
 })();

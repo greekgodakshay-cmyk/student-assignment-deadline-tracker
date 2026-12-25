@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Notifications &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1>Notification Centre</h1>
+        <p class="muted">Automatic overdue alerts and upcoming deadline reminders (deduplicated per assignment).</p>
+    </div>
+    <div class="page-actions">
+        <a href="{{ url_for('notifications', filter='all') }}" class="btn {% if show_filter == 'all' %}btn-primary{% else %}btn-outline{% endif %} btn-sm">All</a>
+        <a href="{{ url_for('notifications', filter='unread') }}" class="btn {% if show_filter == 'unread' %}btn-primary{% else %}btn-outline{% endif %} btn-sm">Unread ({{ unread_notification_count }})</a>
+        {% if unread_notification_count > 0 %}
+            <form action="{{ url_for('mark_all_notifications_read') }}" method="post" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="btn btn-outline btn-sm">Mark All Read</button>
+            </form>
+        {% endif %}
+    </div>
+</div>
+
+<section class="card section-card">
+    {% if notifications %}
+        <ul class="notification-list">
+            {% for n in notifications %}
+            <li class="notification-row {% if not n.is_read %}is-unread{% endif %} kind-{{ n.kind }}">
+                <div class="notification-content">
+                    <div class="notification-title-row">
+                        <span class="badge {% if n.kind == 'overdue' %}badge-overdue{% elif n.kind == 'due_today' %}badge-priority-medium{% else %}badge-status-pending{% endif %}">
+                            {{ 'Overdue' if n.kind == 'overdue' else ('Due Today' if n.kind == 'due_today' else 'Upcoming') }}
+                        </span>
+                        {% if n.assignment_id %}
+                            <a href="{{ url_for('assignment_detail', assignment_id=n.assignment_id) }}" class="table-title-link">{{ n.title }}</a>
+                        {% else %}
+                            <strong>{{ n.title }}</strong>
+                        {% endif %}
+                        {% if not n.is_read %}
+                            <span class="unread-dot" aria-label="Unread"></span>
+                        {% endif %}
+                    </div>
+                    <p class="notification-msg">{{ n.message }}</p>
+                    <span class="muted small tabular-num">{{ n.created_at }}</span>
+                </div>
+                <div class="notification-actions">
+                    {% if n.assignment_id %}
+                        <a href="{{ url_for('assignment_detail', assignment_id=n.assignment_id) }}" class="btn btn-outline btn-sm">Open Task</a>
+                    {% endif %}
+                    {% if not n.is_read %}
+                        <form action="{{ url_for('mark_notification_read', notification_id=n.id) }}" method="post" class="inline-form">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <input type="hidden" name="next_url" value="{{ url_for('notifications', filter=show_filter) }}">
+                            <button type="submit" class="btn btn-primary btn-sm">Mark Read</button>
+                        </form>
+                    {% else %}
+                        <span class="muted small">Read</span>
+                    {% endif %}
+                </div>
+            </li>
+            {% endfor %}
+        </ul>
+    {% else %}
+        <div class="empty-state-block">
+            <p class="empty-state">No {{ 'unread ' if show_filter == 'unread' else '' }}notifications right now. You are all caught up!</p>
+            <a href="{{ url_for('deadlines') }}" class="btn btn-outline btn-sm">View Deadlines</a>
+        </div>
+    {% endif %}
+</section>
+{% endblock %}

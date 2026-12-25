@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+{% block title %}Recurring Tasks &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1>Recurring Assignments</h1>
+        <p class="muted">Schedule repeating daily, weekly, or monthly coursework with automatic duplicate prevention.</p>
+    </div>
+    <div class="page-actions">
+        <a href="{{ url_for('assignments') }}" class="btn btn-outline">View All Assignments</a>
+    </div>
+</div>
+
+<div class="two-col-layout">
+    <section class="card section-card">
+        <h2>{{ 'Edit Recurring Rule' if edit_rule else 'Create Recurring Rule' }}</h2>
+        {% if not subjects %}
+            <div class="empty-state">
+                <p>Add a subject before creating a recurring assignment rule.</p>
+                <a href="{{ url_for('subjects') }}" class="btn btn-primary">Add Subject</a>
+            </div>
+        {% else %}
+            <form
+                action="{{ url_for('edit_recurring_rule', rule_id=edit_rule.id) if edit_rule else url_for('add_recurring_rule') }}"
+                method="post"
+                class="stack-form"
+            >
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+                <div class="form-group">
+                    <label for="rec-title">Title <span class="required">*</span></label>
+                    <input type="text" id="rec-title" name="title" value="{{ form_data.title }}" maxlength="150" required placeholder="e.g., Weekly Lab Journal">
+                </div>
+
+                <div class="form-group">
+                    <label for="rec-subject">Subject <span class="required">*</span></label>
+                    <select id="rec-subject" name="subject_id" required>
+                        <option value="">-- Select Subject --</option>
+                        {% for s in subjects %}
+                            <option value="{{ s.id }}" {% if form_data.subject_id == (s.id|string) %}selected{% endif %}>
+                                {{ s.subject_name }}{% if s.subject_code %} ({{ s.subject_code }}){% endif %}
+                            </option>
+                        {% endfor %}
+                    </select>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="rec-freq">Frequency</label>
+                        <select id="rec-freq" name="frequency">
+                            {% for freq in recurrence_frequencies %}
+                                <option value="{{ freq }}" {% if form_data.frequency == freq %}selected{% endif %}>{{ freq|capitalize }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="rec-int">Every N</label>
+                        <input type="number" id="rec-int" name="interval_value" min="1" max="30" value="{{ form_data.interval_value }}" required>
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="rec-start">{{ 'Next Due Date' if edit_rule else 'First Due Date' }} <span class="required">*</span></label>
+                        <input type="date" id="rec-start" name="start_date" value="{{ form_data.start_date }}" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="rec-end">End Date (Optional)</label>
+                        <input type="date" id="rec-end" name="end_date" value="{{ form_data.end_date }}">
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="rec-priority">Priority</label>
+                        <select id="rec-priority" name="priority">
+                            {% for p in allowed_priorities %}
+                                <option value="{{ p }}" {% if form_data.priority == p %}selected{% endif %}>{{ p }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="rec-est">Est. Minutes</label>
+                        <input type="number" id="rec-est" name="estimated_minutes" min="0" max="6000" step="5" value="{{ form_data.estimated_minutes }}">
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label for="rec-desc">Description (Optional)</label>
+                    <textarea id="rec-desc" name="description" rows="2" maxlength="2000" placeholder="Optional template notes...">{{ form_data.description }}</textarea>
+                </div>
+
+                <div class="form-actions">
+                    <button type="submit" class="btn btn-primary">{{ 'Save Changes' if edit_rule else 'Create Rule' }}</button>
+                    {% if edit_rule %}
+                        <a href="{{ url_for('recurring') }}" class="btn btn-outline">Cancel</a>
+                    {% endif %}
+                </div>
+            </form>
+        {% endif %}
+    </section>
+
+    <section class="card section-card">
+        <h2>Your Recurring Rules ({{ rules|length }})</h2>
+        {% if rules %}
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Schedule</th>
+                            <th>Cadence</th>
+                            <th>Next Due</th>
+                            <th>Status</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for r in rules %}
+                        <tr>
+                            <td>
+                                <strong>{{ r.title }}</strong>
+                                <div class="muted small">{{ r.subject_name }} &middot; {{ r.priority }} &middot; {{ r.generated_count }} generated</div>
+                            </td>
+                            <td>Every {{ r.interval_value }} {{ r.frequency }}{% if r.end_date %}<div class="muted small">until {{ r.end_date }}</div>{% endif %}</td>
+                            <td class="tabular-num">{{ r.next_due_date }}</td>
+                            <td>
+                                <span class="badge {{ 'badge-status-completed' if r.is_active else 'badge-status-pending' }}">
+                                    {{ 'Active' if r.is_active else 'Paused' }}
+                                </span>
+                            </td>
+                            <td>
+                                <div class="action-cell">
+                                    <a href="{{ url_for('recurring', edit=r.id) }}" class="btn btn-outline btn-sm">Edit</a>
+                                    <form action="{{ url_for('toggle_recurring_rule', rule_id=r.id) }}" method="post" class="inline-form">
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                        <button type="submit" class="btn btn-outline btn-sm">{{ 'Pause' if r.is_active else 'Resume' }}</button>
+                                    </form>
+                                    <form
+                                        action="{{ url_for('delete_recurring_rule', rule_id=r.id) }}"
+                                        method="post"
+                                        class="inline-form"
+                                        data-confirm="Delete recurring rule '{{ r.title }}'? Already generated assignments will be kept."
+                                    >
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                        <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                                    </form>
+                                </div>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="empty-state">No recurring rules yet. Create one to auto-generate repeating assignments up to 30 days ahead.</p>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

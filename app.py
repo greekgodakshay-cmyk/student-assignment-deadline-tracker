@@ -1,19 +1,25 @@
 import hmac
+import mimetypes
 import re
 import secrets
 import sqlite3
+import uuid
 from datetime import date, timedelta
 from functools import wraps
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from flask import (
     Flask,
+    Response,
     abort,
     flash,
     g,
+    jsonify,
     redirect,
     render_template,
     request,
+    send_file,
     session,
     url_for,
 )
@@ -21,6 +27,23 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import database
 from config import Config
+from pdf_report import generate_assignment_report_pdf
+from services import (
+    ALLOWED_FOCUS_MODES,
+    RECURRENCE_FREQUENCIES,
+    build_analytics,
+    build_calendar_month,
+    build_workload,
+    format_duration,
+    format_file_size,
+    is_allowed_filename,
+    log_activity,
+    rank_recommendations,
+    safe_original_filename,
+    score_assignment,
+    sync_notifications,
+    sync_recurring_assignments,
+)
 
 ALLOWED_PRIORITIES = ("Low", "Medium", "High")
 ALLOWED_STATUSES = ("Pending", "In Progress", "Completed")
@@ -28,6 +51,12 @@ EMAIL_REGEX = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 
 SORT_OPTIONS = {
     "due_asc": (
+        "a.due_date ASC, "
+        "CASE a.priority WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 ELSE 3 END ASC, "
+        "a.id ASC"
+    ),
+    "urgency": (
+        "CASE a.status WHEN 'Completed' THEN 1 ELSE 0 END ASC, "
         "a.due_date ASC, "
         "CASE a.priority WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 ELSE 3 END ASC, "
         "a.id ASC"
@@ -41,6 +70,7 @@ SORT_OPTIONS = {
         "a.due_date ASC, a.id ASC"
     ),
     "newest": "a.created_at DESC, a.id DESC",
+    "created_asc": "a.created_at ASC, a.id ASC",
 }
 
 
@@ -59,6 +89,10 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
 
     database.init_app(app)
 
+    # Register concise Jinja template filters for display formatting
+    app.jinja_env.filters["duration_label"] = format_duration
+    app.jinja_env.filters["filesize_label"] = format_file_size
+
     def get_csrf_token() -> str:
         token = session.get("_csrf_token")
         if not token:
@@ -68,12 +102,24 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
 
     @app.context_processor
     def inject_template_globals() -> dict[str, Any]:
+        unread_count = 0
+        if getattr(g, "user", None) is not None:
+            db = database.get_db()
+            unread_count = int(
+                db.execute(
+                    "SELECT COUNT(*) AS cnt FROM notifications WHERE user_id = ? AND is_read = 0",
+                    (g.user["id"],),
+                ).fetchone()["cnt"]
+            )
+
         return {
             "csrf_token": get_csrf_token,
             "current_user": getattr(g, "user", None),
             "today_iso": date.today().isoformat(),
             "allowed_priorities": ALLOWED_PRIORITIES,
             "allowed_statuses": ALLOWED_STATUSES,
+            "recurrence_frequencies": RECURRENCE_FREQUENCIES,
+            "unread_notification_count": unread_count,
         }
 
     @app.before_request
@@ -90,10 +136,17 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                 session.clear()
             else:
                 g.user = user
+                # Keep recurring occurrences and notifications fresh on page GETs
+                if request.method == "GET" and request.endpoint not in {"static", "download_attachment", "export_pdf_report"}:
+                    sync_recurring_assignments(db, user["id"])
+                    sync_notifications(db, user["id"])
 
         if request.method == "POST":
             session_token = session.get("_csrf_token")
-            submitted_token = request.form.get("csrf_token", "")
+            submitted_token = (
+                request.form.get("csrf_token", "")
+                or request.headers.get("X-CSRFToken", "")
+            )
             if (
                 not session_token
                 or not submitted_token
@@ -105,6 +158,8 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
         @wraps(view)
         def wrapped_view(*args: Any, **kwargs: Any) -> Any:
             if g.user is None:
+                if request.accept_mimetypes.best == "application/json" and not request.accept_mimetypes.accept_html:
+                    return jsonify({"error": "Authentication required."}), 401
                 flash("Please log in to continue.", "error")
                 return redirect(url_for("login"))
             return view(*args, **kwargs)
@@ -153,6 +208,71 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
             abort(404)
         return assignment
 
+    def _get_owned_subtask_or_404(subtask_id: int, user_id: int) -> sqlite3.Row:
+        db = database.get_db()
+        row = db.execute(
+            "SELECT * FROM subtasks WHERE id = ? AND user_id = ?",
+            (subtask_id, user_id),
+        ).fetchone()
+        if row is None:
+            abort(404)
+        return row
+
+    def _get_owned_attachment_or_404(attachment_id: int, user_id: int) -> sqlite3.Row:
+        db = database.get_db()
+        row = db.execute(
+            "SELECT * FROM attachments WHERE id = ? AND user_id = ?",
+            (attachment_id, user_id),
+        ).fetchone()
+        if row is None:
+            abort(404)
+        return row
+
+    def _get_owned_rule_or_404(rule_id: int, user_id: int) -> sqlite3.Row:
+        db = database.get_db()
+        row = db.execute(
+            """
+            SELECT r.*, s.subject_name, s.subject_code
+            FROM recurring_rules r
+            JOIN subjects s ON s.id = r.subject_id AND s.user_id = r.user_id
+            WHERE r.id = ? AND r.user_id = ?
+            """,
+            (rule_id, user_id),
+        ).fetchone()
+        if row is None:
+            abort(404)
+        return row
+
+    def _safe_upload_path(stored_filename: str) -> Path:
+        """Resolve an attachment path and ensure it stays inside UPLOAD_FOLDER."""
+        upload_dir = Path(app.config["UPLOAD_FOLDER"]).resolve()
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = Path(stored_filename).name
+        target = (upload_dir / safe_name).resolve()
+        if not target.is_relative_to(upload_dir) or target == upload_dir:
+            abort(400)
+        return target
+
+    def _remove_file_if_exists(stored_filename: str) -> None:
+        try:
+            path = _safe_upload_path(stored_filename)
+            if path.is_file():
+                path.unlink()
+        except OSError:
+            pass
+
+    def _parse_estimated_minutes(raw_value: str) -> tuple[Optional[str], int]:
+        cleaned = (raw_value or "").strip()
+        if not cleaned:
+            return None, 60
+        try:
+            minutes = int(cleaned)
+        except ValueError:
+            return "Estimated time must be a whole number of minutes.", 60
+        if minutes < 0 or minutes > 6000:
+            return "Estimated time must be between 0 and 6,000 minutes.", 60
+        return None, minutes
+
     def _validate_assignment_form(
         form_data: dict[str, str], user_id: int
     ) -> tuple[list[str], Optional[dict[str, Any]]]:
@@ -163,6 +283,9 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
         due_date_raw = form_data["due_date"]
         priority = form_data["priority"]
         status = form_data["status"]
+        est_error, estimated_minutes = _parse_estimated_minutes(
+            form_data.get("estimated_minutes", "")
+        )
 
         if not title:
             errors.append("Assignment title is required.")
@@ -207,6 +330,9 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
         if status not in ALLOWED_STATUSES:
             errors.append("Status must be Pending, In Progress, or Completed.")
 
+        if est_error:
+            errors.append(est_error)
+
         if errors:
             return errors, None
 
@@ -217,8 +343,107 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
             "due_date": due_date_raw,
             "priority": priority,
             "status": status,
+            "estimated_minutes": estimated_minutes,
         }
 
+    def _validate_recurring_form(
+        form_data: dict[str, str], user_id: int
+    ) -> tuple[list[str], Optional[dict[str, Any]]]:
+        errors: list[str] = []
+        title = form_data["title"]
+        description = form_data["description"]
+        subject_id_raw = form_data["subject_id"]
+        priority = form_data["priority"]
+        frequency = form_data["frequency"]
+        interval_raw = form_data["interval_value"]
+        start_raw = form_data["start_date"]
+        end_raw = form_data["end_date"]
+        est_error, estimated_minutes = _parse_estimated_minutes(
+            form_data.get("estimated_minutes", "")
+        )
+
+        if not title:
+            errors.append("Recurring title is required.")
+        elif len(title) > 150:
+            errors.append("Recurring title must be at most 150 characters.")
+
+        if len(description) > 2000:
+            errors.append("Description must be at most 2,000 characters.")
+
+        parsed_subject_id: Optional[int] = None
+        if not subject_id_raw:
+            errors.append("Please select a subject.")
+        else:
+            try:
+                parsed_subject_id = int(subject_id_raw)
+            except ValueError:
+                errors.append("Selected subject is invalid.")
+
+        if parsed_subject_id is not None:
+            db = database.get_db()
+            subject_row = db.execute(
+                "SELECT id, user_id FROM subjects WHERE id = ?",
+                (parsed_subject_id,),
+            ).fetchone()
+            if subject_row is None:
+                errors.append("Selected subject does not exist.")
+            elif subject_row["user_id"] != user_id:
+                abort(404)
+
+        if priority not in ALLOWED_PRIORITIES:
+            errors.append("Priority must be Low, Medium, or High.")
+
+        if frequency not in RECURRENCE_FREQUENCIES:
+            errors.append("Recurrence frequency must be daily, weekly, or monthly.")
+
+        try:
+            interval_value = int(interval_raw or "1")
+            if interval_value < 1 or interval_value > 30:
+                errors.append("Repeat interval must be between 1 and 30.")
+        except ValueError:
+            interval_value = 1
+            errors.append("Repeat interval must be a whole number.")
+
+        parsed_start: Optional[date] = None
+        if not start_raw:
+            errors.append("Start due date is required.")
+        else:
+            try:
+                parsed_start = date.fromisoformat(start_raw)
+            except ValueError:
+                errors.append("Start due date must be a valid date (YYYY-MM-DD).")
+
+        parsed_end: Optional[date] = None
+        if end_raw:
+            try:
+                parsed_end = date.fromisoformat(end_raw)
+            except ValueError:
+                errors.append("End date must be a valid date (YYYY-MM-DD).")
+
+        if parsed_start and parsed_end and parsed_end < parsed_start:
+            errors.append("End date cannot be earlier than start date.")
+
+        if est_error:
+            errors.append(est_error)
+
+        if errors or parsed_start is None:
+            return errors, None
+
+        return [], {
+            "title": title,
+            "description": description or None,
+            "subject_id": parsed_subject_id,
+            "priority": priority,
+            "estimated_minutes": estimated_minutes,
+            "frequency": frequency,
+            "interval_value": interval_value,
+            "start_date": parsed_start.isoformat(),
+            "end_date": parsed_end.isoformat() if parsed_end else None,
+        }
+
+    # ------------------------------------------------------------------
+    # Authentication routes
+    # ------------------------------------------------------------------
     @app.route("/")
     def index() -> Any:
         if g.user is not None:
@@ -270,9 +495,17 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
 
             password_hash = generate_password_hash(password)
             try:
-                db.execute(
+                cursor = db.execute(
                     "INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)",
                     (name, email, password_hash),
+                )
+                log_activity(
+                    db,
+                    cursor.lastrowid,
+                    "account_created",
+                    "account",
+                    f"Registered student account ({email}).",
+                    cursor.lastrowid,
                 )
                 db.commit()
             except sqlite3.IntegrityError:
@@ -324,6 +557,9 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
         flash("You have been logged out.", "success")
         return redirect(url_for("login"))
 
+    # ------------------------------------------------------------------
+    # Dashboard
+    # ------------------------------------------------------------------
     @app.route("/dashboard")
     @login_required
     def dashboard() -> Any:
@@ -376,6 +612,7 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                     "due_date": row["due_date"],
                     "priority": row["priority"],
                     "status": row["status"],
+                    "estimated_minutes": row["estimated_minutes"],
                     "days_left": (due - today).days,
                 }
             )
@@ -409,13 +646,37 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                 }
             )
 
+        active_rows = db.execute(
+            """
+            SELECT a.*, s.subject_name, s.subject_code
+            FROM assignments a
+            JOIN subjects s ON s.id = a.subject_id AND s.user_id = a.user_id
+            WHERE a.user_id = ? AND a.status != 'Completed'
+            """,
+            (user_id,),
+        ).fetchall()
+        recommendations = rank_recommendations(active_rows, today=today, limit=5)
+
+        focus_total = int(
+            db.execute(
+                "SELECT COALESCE(SUM(duration_minutes), 0) AS mins "
+                "FROM focus_sessions WHERE user_id = ? AND mode = 'focus'",
+                (user_id,),
+            ).fetchone()["mins"]
+        )
+
         return render_template(
             "dashboard.html",
             stats=stats_row,
             upcoming=upcoming,
             overdue_items=overdue_items,
+            recommendations=recommendations,
+            focus_total_minutes=focus_total,
         )
 
+    # ------------------------------------------------------------------
+    # Subjects
+    # ------------------------------------------------------------------
     @app.route("/subjects")
     @login_required
     def subjects() -> Any:
@@ -483,9 +744,19 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
             )
 
         try:
-            db.execute(
+            cursor = db.execute(
                 "INSERT INTO subjects (user_id, subject_name, subject_code) VALUES (?, ?, ?)",
                 (user_id, subject_name, subject_code or None),
+            )
+            log_activity(
+                db,
+                user_id,
+                "subject_created",
+                "subject",
+                f"Added subject '{subject_name}'"
+                + (f" ({subject_code})" if subject_code else "")
+                + ".",
+                cursor.lastrowid,
             )
             db.commit()
         except sqlite3.IntegrityError:
@@ -546,6 +817,14 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                 "WHERE id = ? AND user_id = ?",
                 (subject_name, subject_code or None, subject_id, user_id),
             )
+            log_activity(
+                db,
+                user_id,
+                "subject_updated",
+                "subject",
+                f"Updated subject '{subject_name}'.",
+                subject_id,
+            )
             db.commit()
         except sqlite3.IntegrityError:
             flash("You already have another subject with this name.", "error")
@@ -564,14 +843,18 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
     @login_required
     def delete_subject(subject_id: int) -> Any:
         user_id = g.user["id"]
-        _get_owned_subject_or_404(subject_id, user_id)
+        subject = _get_owned_subject_or_404(subject_id, user_id)
 
         db = database.get_db()
         count_row = db.execute(
             "SELECT COUNT(*) AS cnt FROM assignments WHERE subject_id = ? AND user_id = ?",
             (subject_id, user_id),
         ).fetchone()
-        if count_row["cnt"] > 0:
+        rule_count = db.execute(
+            "SELECT COUNT(*) AS cnt FROM recurring_rules WHERE subject_id = ? AND user_id = ?",
+            (subject_id, user_id),
+        ).fetchone()
+        if count_row["cnt"] > 0 or rule_count["cnt"] > 0:
             flash("Delete or reassign its assignments first.", "error")
             return redirect(url_for("subjects"))
 
@@ -579,6 +862,14 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
             db.execute(
                 "DELETE FROM subjects WHERE id = ? AND user_id = ?",
                 (subject_id, user_id),
+            )
+            log_activity(
+                db,
+                user_id,
+                "subject_deleted",
+                "subject",
+                f"Deleted subject '{subject['subject_name']}'.",
+                subject_id,
             )
             db.commit()
         except sqlite3.IntegrityError:
@@ -588,16 +879,23 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
         flash("Subject deleted.", "success")
         return redirect(url_for("subjects"))
 
+    # ------------------------------------------------------------------
+    # Assignments list, CRUD, search/filter/sort, and detail page
+    # ------------------------------------------------------------------
     @app.route("/assignments")
     @login_required
     def assignments() -> Any:
         user_id = g.user["id"]
-        today_str = date.today().isoformat()
+        today = date.today()
+        today_str = today.isoformat()
 
         q = request.args.get("q", "").strip()
         subject_filter = request.args.get("subject_id", "").strip()
         status_filter = request.args.get("status", "").strip()
         priority_filter = request.args.get("priority", "").strip()
+        deadline_filter = request.args.get("deadline", "").strip()
+        due_from = request.args.get("due_from", "").strip()
+        due_to = request.args.get("due_to", "").strip()
         overdue_only = request.args.get("overdue", "").strip().lower() in {
             "1",
             "true",
@@ -614,9 +912,14 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
         if q:
             like_pattern = f"%{_escape_like(q)}%"
             conditions.append(
-                "(a.title LIKE ? ESCAPE '\\' OR COALESCE(a.description, '') LIKE ? ESCAPE '\\')"
+                "("
+                "a.title LIKE ? ESCAPE '\\' OR "
+                "COALESCE(a.description, '') LIKE ? ESCAPE '\\' OR "
+                "s.subject_name LIKE ? ESCAPE '\\' OR "
+                "COALESCE(s.subject_code, '') LIKE ? ESCAPE '\\'"
+                ")"
             )
-            params.extend([like_pattern, like_pattern])
+            params.extend([like_pattern, like_pattern, like_pattern, like_pattern])
 
         if subject_filter:
             try:
@@ -638,9 +941,37 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
         else:
             priority_filter = ""
 
-        if overdue_only:
+        if overdue_only or deadline_filter == "overdue":
             conditions.append("a.due_date < ? AND a.status != 'Completed'")
             params.append(today_str)
+            overdue_only = True
+        elif deadline_filter == "today":
+            conditions.append("a.due_date = ?")
+            params.append(today_str)
+        elif deadline_filter == "week":
+            conditions.append("a.due_date >= ? AND a.due_date <= ?")
+            params.extend([today_str, (today + timedelta(days=7)).isoformat()])
+        elif deadline_filter == "upcoming":
+            conditions.append("a.due_date >= ? AND a.status != 'Completed'")
+            params.append(today_str)
+        else:
+            deadline_filter = ""
+
+        if due_from:
+            try:
+                due_from = date.fromisoformat(due_from).isoformat()
+                conditions.append("a.due_date >= ?")
+                params.append(due_from)
+            except ValueError:
+                due_from = ""
+
+        if due_to:
+            try:
+                due_to = date.fromisoformat(due_to).isoformat()
+                conditions.append("a.due_date <= ?")
+                params.append(due_to)
+            except ValueError:
+                due_to = ""
 
         where_clause = " AND ".join(conditions)
         order_clause = SORT_OPTIONS[sort_key]
@@ -648,7 +979,10 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
         db = database.get_db()
         rows = db.execute(
             f"""
-            SELECT a.*, s.subject_name, s.subject_code
+            SELECT a.*, s.subject_name, s.subject_code,
+                   (SELECT COUNT(*) FROM subtasks st WHERE st.assignment_id = a.id AND st.user_id = a.user_id) AS subtask_total,
+                   (SELECT COALESCE(SUM(st.is_completed), 0) FROM subtasks st WHERE st.assignment_id = a.id AND st.user_id = a.user_id) AS subtask_done,
+                   (SELECT COUNT(*) FROM attachments att WHERE att.assignment_id = a.id AND att.user_id = a.user_id) AS attachment_count
             FROM assignments a
             JOIN subjects s ON s.id = a.subject_id AND s.user_id = a.user_id
             WHERE {where_clause}
@@ -660,6 +994,9 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
         assignment_items = []
         for row in rows:
             is_overdue = row["due_date"] < today_str and row["status"] != "Completed"
+            urgency_score, urgency_reason = score_assignment(row, today=today)
+            sub_total = int(row["subtask_total"] or 0)
+            sub_done = int(row["subtask_done"] or 0)
             assignment_items.append(
                 {
                     "id": row["id"],
@@ -671,8 +1008,21 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                     "due_date": row["due_date"],
                     "priority": row["priority"],
                     "status": row["status"],
+                    "estimated_minutes": int(row["estimated_minutes"] or 0),
+                    "recurring_rule_id": row["recurring_rule_id"],
+                    "subtask_total": sub_total,
+                    "subtask_done": sub_done,
+                    "subtask_pct": round((sub_done * 100) / sub_total) if sub_total > 0 else 0,
+                    "attachment_count": int(row["attachment_count"] or 0),
+                    "urgency_score": urgency_score,
+                    "urgency_reason": urgency_reason,
                     "is_overdue": is_overdue,
                 }
+            )
+
+        if sort_key == "urgency":
+            assignment_items.sort(
+                key=lambda item: (-item["urgency_score"], item["due_date"], item["id"])
             )
 
         return render_template(
@@ -684,9 +1034,102 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                 "subject_id": subject_filter,
                 "status": status_filter,
                 "priority": priority_filter,
+                "deadline": deadline_filter,
+                "due_from": due_from,
+                "due_to": due_to,
                 "overdue": overdue_only,
                 "sort": sort_key,
             },
+        )
+
+    @app.route("/assignments/<int:assignment_id>")
+    @login_required
+    def assignment_detail(assignment_id: int) -> Any:
+        user_id = g.user["id"]
+        assignment = _get_owned_assignment_or_404(assignment_id, user_id)
+        db = database.get_db()
+        today = date.today()
+        today_str = today.isoformat()
+
+        subtasks = db.execute(
+            """
+            SELECT * FROM subtasks
+            WHERE assignment_id = ? AND user_id = ?
+            ORDER BY is_completed ASC, id ASC
+            """,
+            (assignment_id, user_id),
+        ).fetchall()
+        sub_total = len(subtasks)
+        sub_done = sum(1 for st in subtasks if st["is_completed"])
+        sub_pct = round((sub_done * 100) / sub_total) if sub_total > 0 else 0
+
+        attachments = db.execute(
+            """
+            SELECT * FROM attachments
+            WHERE assignment_id = ? AND user_id = ?
+            ORDER BY uploaded_at DESC, id DESC
+            """,
+            (assignment_id, user_id),
+        ).fetchall()
+
+        focus_sessions = db.execute(
+            """
+            SELECT * FROM focus_sessions
+            WHERE assignment_id = ? AND user_id = ?
+            ORDER BY completed_at DESC, id DESC
+            LIMIT 10
+            """,
+            (assignment_id, user_id),
+        ).fetchall()
+        focus_minutes = int(
+            db.execute(
+                "SELECT COALESCE(SUM(duration_minutes), 0) AS mins "
+                "FROM focus_sessions WHERE assignment_id = ? AND user_id = ? AND mode = 'focus'",
+                (assignment_id, user_id),
+            ).fetchone()["mins"]
+        )
+
+        activities = db.execute(
+            """
+            SELECT action, description, created_at
+            FROM activity_logs
+            WHERE user_id = ? AND entity_type IN ('assignment', 'subtask', 'attachment', 'focus')
+              AND entity_id = ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 12
+            """,
+            (user_id, assignment_id),
+        ).fetchall()
+
+        is_overdue = assignment["due_date"] < today_str and assignment["status"] != "Completed"
+        due = date.fromisoformat(assignment["due_date"])
+        days_diff = (due - today).days
+        urgency_score, urgency_reason = score_assignment(assignment, today=today)
+
+        recurring_rule = None
+        if assignment["recurring_rule_id"]:
+            recurring_rule = db.execute(
+                "SELECT * FROM recurring_rules WHERE id = ? AND user_id = ?",
+                (assignment["recurring_rule_id"], user_id),
+            ).fetchone()
+
+        return render_template(
+            "assignment_detail.html",
+            assignment=assignment,
+            is_overdue=is_overdue,
+            days_diff=days_diff,
+            urgency_score=urgency_score,
+            urgency_reason=urgency_reason,
+            subtasks=subtasks,
+            sub_total=sub_total,
+            sub_done=sub_done,
+            sub_pct=sub_pct,
+            attachments=attachments,
+            focus_sessions=focus_sessions,
+            focus_minutes=focus_minutes,
+            activities=activities,
+            recurring_rule=recurring_rule,
+            allowed_extensions=sorted(app.config["ALLOWED_ATTACHMENT_EXTENSIONS"]),
         )
 
     @app.route("/assignments/add", methods=["GET", "POST"])
@@ -694,13 +1137,23 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
     def add_assignment() -> Any:
         user_id = g.user["id"]
         subject_list = _get_user_subjects(user_id)
+        prefill_due = request.args.get("due_date", "").strip()
+        try:
+            prefill_due = date.fromisoformat(prefill_due).isoformat() if prefill_due else date.today().isoformat()
+        except ValueError:
+            prefill_due = date.today().isoformat()
+
         form_data = {
             "title": "",
             "description": "",
             "subject_id": "",
-            "due_date": date.today().isoformat(),
+            "due_date": prefill_due,
             "priority": "Medium",
             "status": "Pending",
+            "estimated_minutes": "60",
+            "recurrence_frequency": "",
+            "recurrence_interval": "1",
+            "recurrence_end_date": "",
         }
 
         if request.method == "POST":
@@ -711,8 +1164,32 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                 "due_date": request.form.get("due_date", "").strip(),
                 "priority": request.form.get("priority", "Medium").strip(),
                 "status": request.form.get("status", "Pending").strip(),
+                "estimated_minutes": request.form.get("estimated_minutes", "60").strip(),
+                "recurrence_frequency": request.form.get("recurrence_frequency", "").strip(),
+                "recurrence_interval": request.form.get("recurrence_interval", "1").strip(),
+                "recurrence_end_date": request.form.get("recurrence_end_date", "").strip(),
             }
             errors, cleaned = _validate_assignment_form(form_data, user_id)
+
+            rec_freq = form_data["recurrence_frequency"]
+            rec_cleaned = None
+            if rec_freq:
+                rec_errors, rec_cleaned = _validate_recurring_form(
+                    {
+                        "title": form_data["title"],
+                        "description": form_data["description"],
+                        "subject_id": form_data["subject_id"],
+                        "priority": form_data["priority"],
+                        "estimated_minutes": form_data["estimated_minutes"],
+                        "frequency": rec_freq,
+                        "interval_value": form_data["recurrence_interval"],
+                        "start_date": form_data["due_date"],
+                        "end_date": form_data["recurrence_end_date"],
+                    },
+                    user_id,
+                )
+                errors.extend(e for e in rec_errors if e not in errors)
+
             if errors or cleaned is None:
                 for err in errors:
                     flash(err, "error")
@@ -725,11 +1202,47 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                 )
 
             db = database.get_db()
-            db.execute(
-                """
+            completed_at = "CURRENT_TIMESTAMP" if cleaned["status"] == "Completed" else "NULL"
+
+            recurring_rule_id = None
+            if rec_cleaned is not None:
+                rule_cursor = db.execute(
+                    """
+                    INSERT INTO recurring_rules
+                        (user_id, subject_id, title, description, priority, estimated_minutes,
+                         frequency, interval_value, start_date, next_due_date, end_date, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    """,
+                    (
+                        user_id,
+                        rec_cleaned["subject_id"],
+                        rec_cleaned["title"],
+                        rec_cleaned["description"],
+                        rec_cleaned["priority"],
+                        rec_cleaned["estimated_minutes"],
+                        rec_cleaned["frequency"],
+                        rec_cleaned["interval_value"],
+                        rec_cleaned["start_date"],
+                        rec_cleaned["start_date"],
+                        rec_cleaned["end_date"],
+                    ),
+                )
+                recurring_rule_id = rule_cursor.lastrowid
+                log_activity(
+                    db,
+                    user_id,
+                    "recurring_created",
+                    "recurring",
+                    f"Created {rec_cleaned['frequency']} recurring rule '{rec_cleaned['title']}'.",
+                    recurring_rule_id,
+                )
+
+            cursor = db.execute(
+                f"""
                 INSERT INTO assignments
-                    (user_id, subject_id, title, description, due_date, priority, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (user_id, subject_id, title, description, due_date, priority, status,
+                     estimated_minutes, completed_at, recurring_rule_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, {completed_at}, ?)
                 """,
                 (
                     user_id,
@@ -739,9 +1252,24 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                     cleaned["due_date"],
                     cleaned["priority"],
                     cleaned["status"],
+                    cleaned["estimated_minutes"],
+                    recurring_rule_id,
                 ),
             )
+            new_id = cursor.lastrowid
+            log_activity(
+                db,
+                user_id,
+                "created",
+                "assignment",
+                f"Created assignment '{cleaned['title']}' (due {cleaned['due_date']}, {cleaned['priority']} priority).",
+                new_id,
+            )
             db.commit()
+
+            if recurring_rule_id is not None:
+                sync_recurring_assignments(db, user_id)
+
             flash("Assignment added successfully.", "success")
             return redirect(url_for("assignments"))
 
@@ -767,6 +1295,7 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
             "due_date": assignment["due_date"],
             "priority": assignment["priority"],
             "status": assignment["status"],
+            "estimated_minutes": str(assignment["estimated_minutes"] or 0),
         }
 
         if request.method == "POST":
@@ -777,6 +1306,9 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                 "due_date": request.form.get("due_date", "").strip(),
                 "priority": request.form.get("priority", "").strip(),
                 "status": request.form.get("status", "").strip(),
+                "estimated_minutes": request.form.get(
+                    "estimated_minutes", str(assignment["estimated_minutes"] or 60)
+                ).strip(),
             }
             errors, cleaned = _validate_assignment_form(form_data, user_id)
             if errors or cleaned is None:
@@ -791,11 +1323,21 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                 )
 
             db = database.get_db()
+            was_completed = assignment["status"] == "Completed"
+            now_completed = cleaned["status"] == "Completed"
+            if now_completed and not was_completed:
+                completed_expr = "CURRENT_TIMESTAMP"
+            elif not now_completed:
+                completed_expr = "NULL"
+            else:
+                completed_expr = "completed_at"
+
             db.execute(
-                """
+                f"""
                 UPDATE assignments
                 SET subject_id = ?, title = ?, description = ?, due_date = ?,
-                    priority = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+                    priority = ?, status = ?, estimated_minutes = ?,
+                    completed_at = {completed_expr}, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ? AND user_id = ?
                 """,
                 (
@@ -805,9 +1347,19 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                     cleaned["due_date"],
                     cleaned["priority"],
                     cleaned["status"],
+                    cleaned["estimated_minutes"],
                     assignment_id,
                     user_id,
                 ),
+            )
+            action = "completed" if (now_completed and not was_completed) else "updated"
+            log_activity(
+                db,
+                user_id,
+                action,
+                "assignment",
+                f"Updated assignment '{cleaned['title']}' ({cleaned['status']}, due {cleaned['due_date']}).",
+                assignment_id,
             )
             db.commit()
             flash("Assignment updated successfully.", "success")
@@ -825,14 +1377,31 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
     @login_required
     def delete_assignment(assignment_id: int) -> Any:
         user_id = g.user["id"]
-        _get_owned_assignment_or_404(assignment_id, user_id)
+        assignment = _get_owned_assignment_or_404(assignment_id, user_id)
 
         db = database.get_db()
+        att_rows = db.execute(
+            "SELECT stored_filename FROM attachments WHERE assignment_id = ? AND user_id = ?",
+            (assignment_id, user_id),
+        ).fetchall()
+
         db.execute(
             "DELETE FROM assignments WHERE id = ? AND user_id = ?",
             (assignment_id, user_id),
         )
+        log_activity(
+            db,
+            user_id,
+            "deleted",
+            "assignment",
+            f"Deleted assignment '{assignment['title']}'.",
+            assignment_id,
+        )
         db.commit()
+
+        for att in att_rows:
+            _remove_file_if_exists(att["stored_filename"])
+
         flash("Assignment deleted.", "success")
         return redirect(url_for("assignments"))
 
@@ -840,7 +1409,7 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
     @login_required
     def update_assignment_status(assignment_id: int) -> Any:
         user_id = g.user["id"]
-        _get_owned_assignment_or_404(assignment_id, user_id)
+        assignment = _get_owned_assignment_or_404(assignment_id, user_id)
 
         new_status = request.form.get("status", "").strip()
         if new_status not in ALLOWED_STATUSES:
@@ -848,10 +1417,28 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
             return redirect(url_for("assignments"))
 
         db = database.get_db()
+        if new_status == "Completed":
+            completed_expr = (
+                "completed_at"
+                if assignment["status"] == "Completed"
+                else "CURRENT_TIMESTAMP"
+            )
+        else:
+            completed_expr = "NULL"
+
         db.execute(
-            "UPDATE assignments SET status = ?, updated_at = CURRENT_TIMESTAMP "
-            "WHERE id = ? AND user_id = ?",
+            f"UPDATE assignments SET status = ?, completed_at = {completed_expr}, "
+            "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?",
             (new_status, assignment_id, user_id),
+        )
+        action = "completed" if new_status == "Completed" else "status_changed"
+        log_activity(
+            db,
+            user_id,
+            action,
+            "assignment",
+            f"Marked '{assignment['title']}' as {new_status}.",
+            assignment_id,
         )
         db.commit()
         flash(f"Assignment marked as {new_status}.", "success")
@@ -861,8 +1448,223 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
             return redirect(url_for("dashboard"))
         if return_to == "deadlines":
             return redirect(url_for("deadlines"))
+        if return_to == "detail":
+            return redirect(url_for("assignment_detail", assignment_id=assignment_id))
         return redirect(url_for("assignments"))
 
+    # ------------------------------------------------------------------
+    # Subtask checklist (Feature G)
+    # ------------------------------------------------------------------
+    @app.route("/assignments/<int:assignment_id>/subtasks/add", methods=["POST"])
+    @login_required
+    def add_subtask(assignment_id: int) -> Any:
+        user_id = g.user["id"]
+        assignment = _get_owned_assignment_or_404(assignment_id, user_id)
+        title = request.form.get("title", "").strip()
+
+        if not title:
+            flash("Subtask title is required.", "error")
+            return redirect(url_for("assignment_detail", assignment_id=assignment_id))
+        if len(title) > 160:
+            flash("Subtask title must be at most 160 characters.", "error")
+            return redirect(url_for("assignment_detail", assignment_id=assignment_id))
+
+        db = database.get_db()
+        db.execute(
+            "INSERT INTO subtasks (assignment_id, user_id, title) VALUES (?, ?, ?)",
+            (assignment_id, user_id, title),
+        )
+        log_activity(
+            db,
+            user_id,
+            "subtask_added",
+            "subtask",
+            f"Added subtask '{title}' to '{assignment['title']}'.",
+            assignment_id,
+        )
+        db.commit()
+        flash("Subtask added.", "success")
+        return redirect(url_for("assignment_detail", assignment_id=assignment_id))
+
+    @app.route("/subtasks/<int:subtask_id>/toggle", methods=["POST"])
+    @login_required
+    def toggle_subtask(subtask_id: int) -> Any:
+        user_id = g.user["id"]
+        subtask = _get_owned_subtask_or_404(subtask_id, user_id)
+        new_state = 0 if subtask["is_completed"] else 1
+
+        db = database.get_db()
+        db.execute(
+            "UPDATE subtasks SET is_completed = ?, updated_at = CURRENT_TIMESTAMP "
+            "WHERE id = ? AND user_id = ?",
+            (new_state, subtask_id, user_id),
+        )
+        state_word = "completed" if new_state else "reopened"
+        log_activity(
+            db,
+            user_id,
+            "subtask_updated",
+            "subtask",
+            f"Marked subtask '{subtask['title']}' as {state_word}.",
+            subtask["assignment_id"],
+        )
+        db.commit()
+        return redirect(url_for("assignment_detail", assignment_id=subtask["assignment_id"]))
+
+    @app.route("/subtasks/<int:subtask_id>/edit", methods=["POST"])
+    @login_required
+    def edit_subtask(subtask_id: int) -> Any:
+        user_id = g.user["id"]
+        subtask = _get_owned_subtask_or_404(subtask_id, user_id)
+        title = request.form.get("title", "").strip()
+
+        if not title or len(title) > 160:
+            flash("Subtask title must be between 1 and 160 characters.", "error")
+            return redirect(url_for("assignment_detail", assignment_id=subtask["assignment_id"]))
+
+        db = database.get_db()
+        db.execute(
+            "UPDATE subtasks SET title = ?, updated_at = CURRENT_TIMESTAMP "
+            "WHERE id = ? AND user_id = ?",
+            (title, subtask_id, user_id),
+        )
+        log_activity(
+            db,
+            user_id,
+            "subtask_updated",
+            "subtask",
+            f"Renamed subtask to '{title}'.",
+            subtask["assignment_id"],
+        )
+        db.commit()
+        flash("Subtask updated.", "success")
+        return redirect(url_for("assignment_detail", assignment_id=subtask["assignment_id"]))
+
+    @app.route("/subtasks/<int:subtask_id>/delete", methods=["POST"])
+    @login_required
+    def delete_subtask(subtask_id: int) -> Any:
+        user_id = g.user["id"]
+        subtask = _get_owned_subtask_or_404(subtask_id, user_id)
+
+        db = database.get_db()
+        db.execute(
+            "DELETE FROM subtasks WHERE id = ? AND user_id = ?",
+            (subtask_id, user_id),
+        )
+        log_activity(
+            db,
+            user_id,
+            "subtask_deleted",
+            "subtask",
+            f"Deleted subtask '{subtask['title']}'.",
+            subtask["assignment_id"],
+        )
+        db.commit()
+        flash("Subtask deleted.", "success")
+        return redirect(url_for("assignment_detail", assignment_id=subtask["assignment_id"]))
+
+    # ------------------------------------------------------------------
+    # Local file attachments (Feature H)
+    # ------------------------------------------------------------------
+    @app.route("/assignments/<int:assignment_id>/attachments/upload", methods=["POST"])
+    @login_required
+    def upload_attachment(assignment_id: int) -> Any:
+        user_id = g.user["id"]
+        assignment = _get_owned_assignment_or_404(assignment_id, user_id)
+
+        file_obj = request.files.get("file")
+        if file_obj is None or not file_obj.filename or not file_obj.filename.strip():
+            flash("Please choose a file to upload.", "error")
+            return redirect(url_for("assignment_detail", assignment_id=assignment_id))
+
+        raw_name = file_obj.filename.strip()
+        if not is_allowed_filename(raw_name, app.config["ALLOWED_ATTACHMENT_EXTENSIONS"]):
+            flash("Unsupported file type. Allowed: PDF, images, Office docs, TXT, MD, CSV, ZIP.", "error")
+            return redirect(url_for("assignment_detail", assignment_id=assignment_id))
+
+        display_name = safe_original_filename(raw_name)
+        ext = raw_name.rsplit(".", 1)[1].lower()
+        stored_name = f"{uuid.uuid4().hex}.{ext}"
+        dest_path = _safe_upload_path(stored_name)
+
+        file_obj.save(dest_path)
+        file_size = dest_path.stat().st_size
+        if file_size == 0:
+            _remove_file_if_exists(stored_name)
+            flash("Cannot attach an empty file.", "error")
+            return redirect(url_for("assignment_detail", assignment_id=assignment_id))
+
+        max_bytes = int(app.config["MAX_CONTENT_LENGTH"])
+        if file_size > max_bytes:
+            _remove_file_if_exists(stored_name)
+            flash("File exceeds the 10 MB size limit.", "error")
+            return redirect(url_for("assignment_detail", assignment_id=assignment_id))
+
+        guessed_type = mimetypes.guess_type(display_name)[0] or "application/octet-stream"
+        db = database.get_db()
+        db.execute(
+            """
+            INSERT INTO attachments
+                (assignment_id, user_id, original_filename, stored_filename, content_type, file_size)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (assignment_id, user_id, display_name, stored_name, guessed_type, file_size),
+        )
+        log_activity(
+            db,
+            user_id,
+            "attachment_added",
+            "attachment",
+            f"Attached file '{display_name}' ({format_file_size(file_size)}) to '{assignment['title']}'.",
+            assignment_id,
+        )
+        db.commit()
+        flash(f"Attached '{display_name}'.", "success")
+        return redirect(url_for("assignment_detail", assignment_id=assignment_id))
+
+    @app.route("/attachments/<int:attachment_id>/download")
+    @login_required
+    def download_attachment(attachment_id: int) -> Any:
+        user_id = g.user["id"]
+        att = _get_owned_attachment_or_404(attachment_id, user_id)
+        file_path = _safe_upload_path(att["stored_filename"])
+        if not file_path.is_file():
+            abort(404)
+
+        return send_file(
+            file_path,
+            mimetype=att["content_type"] or "application/octet-stream",
+            as_attachment=True,
+            download_name=safe_original_filename(att["original_filename"]),
+        )
+
+    @app.route("/attachments/<int:attachment_id>/delete", methods=["POST"])
+    @login_required
+    def delete_attachment(attachment_id: int) -> Any:
+        user_id = g.user["id"]
+        att = _get_owned_attachment_or_404(attachment_id, user_id)
+
+        db = database.get_db()
+        db.execute(
+            "DELETE FROM attachments WHERE id = ? AND user_id = ?",
+            (attachment_id, user_id),
+        )
+        log_activity(
+            db,
+            user_id,
+            "attachment_deleted",
+            "attachment",
+            f"Removed attachment '{att['original_filename']}'.",
+            att["assignment_id"],
+        )
+        db.commit()
+        _remove_file_if_exists(att["stored_filename"])
+        flash("Attachment removed.", "success")
+        return redirect(url_for("assignment_detail", assignment_id=att["assignment_id"]))
+
+    # ------------------------------------------------------------------
+    # Deadlines (existing)
+    # ------------------------------------------------------------------
     @app.route("/deadlines")
     @login_required
     def deadlines() -> Any:
@@ -896,6 +1698,7 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                 "due_date": row["due_date"],
                 "priority": row["priority"],
                 "status": row["status"],
+                "estimated_minutes": row["estimated_minutes"],
             }
             if row["due_date"] < today_str:
                 item["days_overdue"] = (today - due).days
@@ -910,6 +1713,743 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
             upcoming_list=upcoming_list,
         )
 
+    # ------------------------------------------------------------------
+    # Notification Centre (Feature C)
+    # ------------------------------------------------------------------
+    @app.route("/notifications")
+    @login_required
+    def notifications() -> Any:
+        user_id = g.user["id"]
+        show_filter = request.args.get("filter", "all").strip()
+        db = database.get_db()
+
+        if show_filter == "unread":
+            rows = db.execute(
+                """
+                SELECT n.*, a.due_date AS assignment_due_date, a.status AS assignment_status
+                FROM notifications n
+                LEFT JOIN assignments a ON a.id = n.assignment_id AND a.user_id = n.user_id
+                WHERE n.user_id = ? AND n.is_read = 0
+                ORDER BY n.created_at DESC, n.id DESC
+                """,
+                (user_id,),
+            ).fetchall()
+        else:
+            show_filter = "all"
+            rows = db.execute(
+                """
+                SELECT n.*, a.due_date AS assignment_due_date, a.status AS assignment_status
+                FROM notifications n
+                LEFT JOIN assignments a ON a.id = n.assignment_id AND a.user_id = n.user_id
+                WHERE n.user_id = ?
+                ORDER BY n.is_read ASC, n.created_at DESC, n.id DESC
+                """,
+                (user_id,),
+            ).fetchall()
+
+        return render_template(
+            "notifications.html",
+            notifications=rows,
+            show_filter=show_filter,
+        )
+
+    @app.route("/notifications/preview")
+    @login_required
+    def notifications_preview() -> Any:
+        user_id = g.user["id"]
+        db = database.get_db()
+        rows = db.execute(
+            """
+            SELECT id, assignment_id, kind, title, message, is_read, created_at
+            FROM notifications
+            WHERE user_id = ?
+            ORDER BY is_read ASC, created_at DESC, id DESC
+            LIMIT 6
+            """,
+            (user_id,),
+        ).fetchall()
+        unread = int(
+            db.execute(
+                "SELECT COUNT(*) AS cnt FROM notifications WHERE user_id = ? AND is_read = 0",
+                (user_id,),
+            ).fetchone()["cnt"]
+        )
+        return jsonify(
+            {
+                "unread_count": unread,
+                "items": [dict(r) for r in rows],
+            }
+        )
+
+    @app.route("/notifications/<int:notification_id>/read", methods=["POST"])
+    @login_required
+    def mark_notification_read(notification_id: int) -> Any:
+        user_id = g.user["id"]
+        db = database.get_db()
+        row = db.execute(
+            "SELECT id FROM notifications WHERE id = ? AND user_id = ?",
+            (notification_id, user_id),
+        ).fetchone()
+        if row is None:
+            abort(404)
+
+        db.execute(
+            "UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?",
+            (notification_id, user_id),
+        )
+        db.commit()
+        next_url = request.form.get("next_url", "").strip()
+        if next_url and next_url.startswith("/") and not next_url.startswith("//"):
+            return redirect(next_url)
+        return redirect(url_for("notifications"))
+
+    @app.route("/notifications/read-all", methods=["POST"])
+    @login_required
+    def mark_all_notifications_read() -> Any:
+        user_id = g.user["id"]
+        db = database.get_db()
+        db.execute(
+            "UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0",
+            (user_id,),
+        )
+        db.commit()
+        flash("All notifications marked as read.", "success")
+        return redirect(url_for("notifications"))
+
+    # ------------------------------------------------------------------
+    # Interactive Monthly Calendar (Feature D)
+    # ------------------------------------------------------------------
+    @app.route("/calendar")
+    @login_required
+    def calendar_view() -> Any:
+        user_id = g.user["id"]
+        today = date.today()
+        try:
+            year = int(request.args.get("year", today.year))
+            month = int(request.args.get("month", today.month))
+        except ValueError:
+            year, month = today.year, today.month
+
+        if year < 1970 or year > 2100 or month < 1 or month > 12:
+            year, month = today.year, today.month
+
+        db = database.get_db()
+        rows = db.execute(
+            """
+            SELECT a.*, s.subject_name, s.subject_code
+            FROM assignments a
+            JOIN subjects s ON s.id = a.subject_id AND s.user_id = a.user_id
+            WHERE a.user_id = ?
+            ORDER BY CASE a.status WHEN 'Completed' THEN 1 ELSE 0 END ASC,
+                     CASE a.priority WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 ELSE 3 END ASC,
+                     a.id ASC
+            """,
+            (user_id,),
+        ).fetchall()
+
+        cal_data = build_calendar_month(rows, year, month, today=today)
+        return render_template("calendar.html", cal=cal_data)
+
+    # ------------------------------------------------------------------
+    # Progress Analytics & PDF Reports (Features F & I)
+    # ------------------------------------------------------------------
+    @app.route("/analytics")
+    @login_required
+    def analytics() -> Any:
+        user_id = g.user["id"]
+        db = database.get_db()
+        data = build_analytics(db, user_id)
+        return render_template("analytics.html", analytics=data)
+
+    @app.route("/reports/pdf")
+    @login_required
+    def export_pdf_report() -> Any:
+        user_id = g.user["id"]
+        subject_id_raw = request.args.get("subject_id", "").strip()
+        today = date.today()
+        today_str = today.isoformat()
+        db = database.get_db()
+
+        selected_subject = None
+        if subject_id_raw:
+            try:
+                parsed_sid = int(subject_id_raw)
+            except ValueError:
+                abort(400)
+            selected_subject = _get_owned_subject_or_404(parsed_sid, user_id)
+
+        analytics_data = build_analytics(db, user_id, today=today)
+
+        if selected_subject is not None:
+            rows = db.execute(
+                """
+                SELECT a.*, s.subject_name, s.subject_code
+                FROM assignments a
+                JOIN subjects s ON s.id = a.subject_id AND s.user_id = a.user_id
+                WHERE a.user_id = ? AND a.subject_id = ?
+                ORDER BY a.due_date ASC, a.id ASC
+                """,
+                (user_id, selected_subject["id"]),
+            ).fetchall()
+            subject_summary = [
+                s for s in analytics_data["subjects"] if s["id"] == selected_subject["id"]
+            ]
+            s_total = len(rows)
+            s_done = sum(1 for r in rows if r["status"] == "Completed")
+            s_pending = sum(1 for r in rows if r["status"] == "Pending")
+            s_prog = sum(1 for r in rows if r["status"] == "In Progress")
+            s_overdue = sum(1 for r in rows if r["due_date"] < today_str and r["status"] != "Completed")
+            stats = {
+                "total": s_total,
+                "pending": s_pending,
+                "in_progress": s_prog,
+                "completed": s_done,
+                "overdue": s_overdue,
+                "completion_pct": round((s_done * 100) / s_total) if s_total > 0 else 0,
+                "focus_label": format_duration(
+                    db.execute(
+                        """
+                        SELECT COALESCE(SUM(fs.duration_minutes), 0) AS mins
+                        FROM focus_sessions fs
+                        JOIN assignments a ON a.id = fs.assignment_id
+                        WHERE fs.user_id = ? AND fs.mode = 'focus' AND a.subject_id = ?
+                        """,
+                        (user_id, selected_subject["id"]),
+                    ).fetchone()["mins"]
+                ),
+            }
+            report_title = f"Subject Report: {selected_subject['subject_name']}"
+            scope_label = (
+                f"{selected_subject['subject_name']} ({selected_subject['subject_code']})"
+                if selected_subject["subject_code"]
+                else selected_subject["subject_name"]
+            )
+            filename = f"report_{safe_original_filename(selected_subject['subject_name'])}_{today_str}.pdf"
+        else:
+            rows = db.execute(
+                """
+                SELECT a.*, s.subject_name, s.subject_code
+                FROM assignments a
+                JOIN subjects s ON s.id = a.subject_id AND s.user_id = a.user_id
+                WHERE a.user_id = ?
+                ORDER BY a.due_date ASC, a.id ASC
+                """,
+                (user_id,),
+            ).fetchall()
+            subject_summary = analytics_data["subjects"]
+            stats = analytics_data["stats"]
+            report_title = "Overall Assignment Progress Report"
+            scope_label = "All Subjects"
+            filename = f"assignment_report_{today_str}.pdf"
+
+        assignment_list = [
+            {
+                "id": r["id"],
+                "title": r["title"],
+                "subject_name": r["subject_name"],
+                "due_date": r["due_date"],
+                "priority": r["priority"],
+                "status": r["status"],
+                "estimated_minutes": r["estimated_minutes"],
+                "is_overdue": r["due_date"] < today_str and r["status"] != "Completed",
+            }
+            for r in rows
+        ]
+
+        pdf_bytes = generate_assignment_report_pdf(
+            student_name=g.user["name"],
+            student_email=g.user["email"],
+            report_title=report_title,
+            subject_filter_label=scope_label,
+            subjects_summary=subject_summary,
+            assignments=assignment_list,
+            stats=stats,
+            generated_on=today,
+        )
+
+        return Response(
+            pdf_bytes,
+            mimetype="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    # ------------------------------------------------------------------
+    # Study Focus Timer (Feature J)
+    # ------------------------------------------------------------------
+    @app.route("/focus")
+    @login_required
+    def focus_timer() -> Any:
+        user_id = g.user["id"]
+        selected_assignment_id = request.args.get("assignment_id", "").strip()
+        db = database.get_db()
+
+        active_assignments = db.execute(
+            """
+            SELECT a.id, a.title, a.due_date, a.priority, s.subject_name
+            FROM assignments a
+            JOIN subjects s ON s.id = a.subject_id AND s.user_id = a.user_id
+            WHERE a.user_id = ? AND a.status != 'Completed'
+            ORDER BY a.due_date ASC, a.id ASC
+            """,
+            (user_id,),
+        ).fetchall()
+
+        sessions = db.execute(
+            """
+            SELECT fs.*, a.title AS assignment_title, s.subject_name
+            FROM focus_sessions fs
+            LEFT JOIN assignments a ON a.id = fs.assignment_id AND a.user_id = fs.user_id
+            LEFT JOIN subjects s ON s.id = a.subject_id AND s.user_id = a.user_id
+            WHERE fs.user_id = ?
+            ORDER BY fs.completed_at DESC, fs.id DESC
+            LIMIT 20
+            """,
+            (user_id,),
+        ).fetchall()
+
+        totals = db.execute(
+            """
+            SELECT
+                COUNT(*) AS session_count,
+                COALESCE(SUM(duration_minutes), 0) AS total_minutes
+            FROM focus_sessions
+            WHERE user_id = ? AND mode = 'focus'
+            """,
+            (user_id,),
+        ).fetchone()
+
+        return render_template(
+            "focus.html",
+            active_assignments=active_assignments,
+            selected_assignment_id=selected_assignment_id,
+            sessions=sessions,
+            totals=totals,
+        )
+
+    @app.route("/focus/sessions", methods=["POST"])
+    @login_required
+    def record_focus_session() -> Any:
+        user_id = g.user["id"]
+        is_json = request.is_json
+        payload = request.get_json(silent=True) if is_json else request.form
+
+        if payload is None:
+            return jsonify({"error": "Invalid request payload."}), 400
+
+        mode = str(payload.get("mode", "focus")).strip()
+        if mode not in ALLOWED_FOCUS_MODES:
+            msg = "Invalid timer mode."
+            if is_json:
+                return jsonify({"error": msg}), 400
+            flash(msg, "error")
+            return redirect(url_for("focus_timer"))
+
+        try:
+            duration_minutes = int(payload.get("duration_minutes", 25))
+        except (TypeError, ValueError):
+            msg = "Duration must be a whole number of minutes."
+            if is_json:
+                return jsonify({"error": msg}), 400
+            flash(msg, "error")
+            return redirect(url_for("focus_timer"))
+
+        if duration_minutes < 1 or duration_minutes > 180:
+            msg = "Duration must be between 1 and 180 minutes."
+            if is_json:
+                return jsonify({"error": msg}), 400
+            flash(msg, "error")
+            return redirect(url_for("focus_timer"))
+
+        raw_key = str(payload.get("client_session_key", "")).strip()
+        if not raw_key or len(raw_key) > 100:
+            raw_key = uuid.uuid4().hex
+
+        raw_aid = str(payload.get("assignment_id", "") or "").strip()
+        assignment_id: Optional[int] = None
+        assignment_title = "General Study"
+        if raw_aid:
+            try:
+                parsed_aid = int(raw_aid)
+            except ValueError:
+                msg = "Invalid assignment reference."
+                if is_json:
+                    return jsonify({"error": msg}), 400
+                flash(msg, "error")
+                return redirect(url_for("focus_timer"))
+            row = _get_owned_assignment_or_404(parsed_aid, user_id)
+            assignment_id = row["id"]
+            assignment_title = row["title"]
+
+        db = database.get_db()
+        cursor = db.execute(
+            """
+            INSERT OR IGNORE INTO focus_sessions
+                (user_id, assignment_id, duration_minutes, mode, client_session_key)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (user_id, assignment_id, duration_minutes, mode, raw_key),
+        )
+        duplicate = cursor.rowcount == 0
+        if not duplicate and mode == "focus":
+            log_activity(
+                db,
+                user_id,
+                "focus_completed",
+                "focus",
+                f"Completed {duration_minutes}m focus session for '{assignment_title}'.",
+                assignment_id,
+            )
+        db.commit()
+
+        totals = db.execute(
+            "SELECT COUNT(*) AS cnt, COALESCE(SUM(duration_minutes), 0) AS mins "
+            "FROM focus_sessions WHERE user_id = ? AND mode = 'focus'",
+            (user_id,),
+        ).fetchone()
+
+        if is_json:
+            return jsonify(
+                {
+                    "saved": not duplicate,
+                    "duplicate": duplicate,
+                    "session_count": int(totals["cnt"]),
+                    "total_minutes": int(totals["mins"]),
+                    "total_label": format_duration(totals["mins"]),
+                }
+            ), (200 if duplicate else 201)
+
+        if duplicate:
+            flash("Focus session was already recorded.", "success")
+        else:
+            flash(f"Recorded {duration_minutes}m {mode.replace('_', ' ')} session.", "success")
+        return redirect(url_for("focus_timer"))
+
+    @app.route("/focus/sessions/<int:session_id>/delete", methods=["POST"])
+    @login_required
+    def delete_focus_session(session_id: int) -> Any:
+        user_id = g.user["id"]
+        db = database.get_db()
+        row = db.execute(
+            "SELECT id FROM focus_sessions WHERE id = ? AND user_id = ?",
+            (session_id, user_id),
+        ).fetchone()
+        if row is None:
+            abort(404)
+        db.execute(
+            "DELETE FROM focus_sessions WHERE id = ? AND user_id = ?",
+            (session_id, user_id),
+        )
+        db.commit()
+        flash("Focus session removed.", "success")
+        return redirect(url_for("focus_timer"))
+
+    # ------------------------------------------------------------------
+    # Workload Analysis (Feature K)
+    # ------------------------------------------------------------------
+    @app.route("/workload")
+    @login_required
+    def workload() -> Any:
+        user_id = g.user["id"]
+        limit_hours_raw = request.args.get("limit_hours", "").strip()
+        try:
+            limit_hours = float(limit_hours_raw) if limit_hours_raw else app.config["DAILY_WORKLOAD_LIMIT_MINUTES"] / 60.0
+            limit_hours = max(1.0, min(16.0, limit_hours))
+        except ValueError:
+            limit_hours = 4.0
+
+        db = database.get_db()
+        rows = db.execute(
+            """
+            SELECT a.*, s.subject_name, s.subject_code
+            FROM assignments a
+            JOIN subjects s ON s.id = a.subject_id AND s.user_id = a.user_id
+            WHERE a.user_id = ? AND a.status != 'Completed'
+            ORDER BY a.due_date ASC, a.id ASC
+            """,
+            (user_id,),
+        ).fetchall()
+
+        data = build_workload(rows, daily_limit_minutes=int(round(limit_hours * 60)))
+        return render_template("workload.html", workload=data, limit_hours=limit_hours)
+
+    # ------------------------------------------------------------------
+    # Recurring Assignments (Feature L)
+    # ------------------------------------------------------------------
+    @app.route("/recurring")
+    @login_required
+    def recurring() -> Any:
+        user_id = g.user["id"]
+        db = database.get_db()
+        rules = db.execute(
+            """
+            SELECT r.*, s.subject_name, s.subject_code,
+                   (SELECT COUNT(*) FROM assignments a WHERE a.recurring_rule_id = r.id AND a.user_id = r.user_id) AS generated_count
+            FROM recurring_rules r
+            JOIN subjects s ON s.id = r.subject_id AND s.user_id = r.user_id
+            WHERE r.user_id = ?
+            ORDER BY r.is_active DESC, r.next_due_date ASC, r.id DESC
+            """,
+            (user_id,),
+        ).fetchall()
+
+        edit_rule = None
+        edit_id_raw = request.args.get("edit", "").strip()
+        if edit_id_raw:
+            try:
+                edit_rule = _get_owned_rule_or_404(int(edit_id_raw), user_id)
+            except ValueError:
+                abort(404)
+
+        form_data = {
+            "title": edit_rule["title"] if edit_rule else "",
+            "description": (edit_rule["description"] or "") if edit_rule else "",
+            "subject_id": str(edit_rule["subject_id"]) if edit_rule else "",
+            "priority": edit_rule["priority"] if edit_rule else "Medium",
+            "estimated_minutes": str(edit_rule["estimated_minutes"]) if edit_rule else "60",
+            "frequency": edit_rule["frequency"] if edit_rule else "weekly",
+            "interval_value": str(edit_rule["interval_value"]) if edit_rule else "1",
+            "start_date": edit_rule["next_due_date"] if edit_rule else date.today().isoformat(),
+            "end_date": (edit_rule["end_date"] or "") if edit_rule else "",
+        }
+
+        return render_template(
+            "recurring.html",
+            rules=rules,
+            subjects=_get_user_subjects(user_id),
+            edit_rule=edit_rule,
+            form_data=form_data,
+        )
+
+    @app.route("/recurring/add", methods=["POST"])
+    @login_required
+    def add_recurring_rule() -> Any:
+        user_id = g.user["id"]
+        form_data = {
+            "title": request.form.get("title", "").strip(),
+            "description": request.form.get("description", "").strip(),
+            "subject_id": request.form.get("subject_id", "").strip(),
+            "priority": request.form.get("priority", "Medium").strip(),
+            "estimated_minutes": request.form.get("estimated_minutes", "60").strip(),
+            "frequency": request.form.get("frequency", "weekly").strip(),
+            "interval_value": request.form.get("interval_value", "1").strip(),
+            "start_date": request.form.get("start_date", "").strip(),
+            "end_date": request.form.get("end_date", "").strip(),
+        }
+        errors, cleaned = _validate_recurring_form(form_data, user_id)
+        if errors or cleaned is None:
+            for err in errors:
+                flash(err, "error")
+            return redirect(url_for("recurring"))
+
+        db = database.get_db()
+        cursor = db.execute(
+            """
+            INSERT INTO recurring_rules
+                (user_id, subject_id, title, description, priority, estimated_minutes,
+                 frequency, interval_value, start_date, next_due_date, end_date, is_active)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+            """,
+            (
+                user_id,
+                cleaned["subject_id"],
+                cleaned["title"],
+                cleaned["description"],
+                cleaned["priority"],
+                cleaned["estimated_minutes"],
+                cleaned["frequency"],
+                cleaned["interval_value"],
+                cleaned["start_date"],
+                cleaned["start_date"],
+                cleaned["end_date"],
+            ),
+        )
+        log_activity(
+            db,
+            user_id,
+            "recurring_created",
+            "recurring",
+            f"Created {cleaned['frequency']} recurring rule '{cleaned['title']}'.",
+            cursor.lastrowid,
+        )
+        db.commit()
+        created = sync_recurring_assignments(db, user_id)
+        flash(
+            f"Recurring rule created ({created} assignment{'s' if created != 1 else ''} scheduled).",
+            "success",
+        )
+        return redirect(url_for("recurring"))
+
+    @app.route("/recurring/edit/<int:rule_id>", methods=["POST"])
+    @login_required
+    def edit_recurring_rule(rule_id: int) -> Any:
+        user_id = g.user["id"]
+        _get_owned_rule_or_404(rule_id, user_id)
+        form_data = {
+            "title": request.form.get("title", "").strip(),
+            "description": request.form.get("description", "").strip(),
+            "subject_id": request.form.get("subject_id", "").strip(),
+            "priority": request.form.get("priority", "Medium").strip(),
+            "estimated_minutes": request.form.get("estimated_minutes", "60").strip(),
+            "frequency": request.form.get("frequency", "weekly").strip(),
+            "interval_value": request.form.get("interval_value", "1").strip(),
+            "start_date": request.form.get("start_date", "").strip(),
+            "end_date": request.form.get("end_date", "").strip(),
+        }
+        errors, cleaned = _validate_recurring_form(form_data, user_id)
+        if errors or cleaned is None:
+            for err in errors:
+                flash(err, "error")
+            return redirect(url_for("recurring", edit=rule_id))
+
+        db = database.get_db()
+        db.execute(
+            """
+            UPDATE recurring_rules
+            SET subject_id = ?, title = ?, description = ?, priority = ?,
+                estimated_minutes = ?, frequency = ?, interval_value = ?,
+                next_due_date = ?, end_date = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND user_id = ?
+            """,
+            (
+                cleaned["subject_id"],
+                cleaned["title"],
+                cleaned["description"],
+                cleaned["priority"],
+                cleaned["estimated_minutes"],
+                cleaned["frequency"],
+                cleaned["interval_value"],
+                cleaned["start_date"],
+                cleaned["end_date"],
+                rule_id,
+                user_id,
+            ),
+        )
+        log_activity(
+            db,
+            user_id,
+            "recurring_updated",
+            "recurring",
+            f"Updated recurring rule '{cleaned['title']}'.",
+            rule_id,
+        )
+        db.commit()
+        sync_recurring_assignments(db, user_id)
+        flash("Recurring rule updated.", "success")
+        return redirect(url_for("recurring"))
+
+    @app.route("/recurring/toggle/<int:rule_id>", methods=["POST"])
+    @login_required
+    def toggle_recurring_rule(rule_id: int) -> Any:
+        user_id = g.user["id"]
+        rule = _get_owned_rule_or_404(rule_id, user_id)
+        new_active = 0 if rule["is_active"] else 1
+
+        db = database.get_db()
+        db.execute(
+            "UPDATE recurring_rules SET is_active = ?, updated_at = CURRENT_TIMESTAMP "
+            "WHERE id = ? AND user_id = ?",
+            (new_active, rule_id, user_id),
+        )
+        status_word = "enabled" if new_active else "paused"
+        log_activity(
+            db,
+            user_id,
+            "recurring_updated",
+            "recurring",
+            f"{status_word.capitalize()} recurring rule '{rule['title']}'.",
+            rule_id,
+        )
+        db.commit()
+        if new_active:
+            sync_recurring_assignments(db, user_id)
+        flash(f"Recurring rule {status_word}.", "success")
+        return redirect(url_for("recurring"))
+
+    @app.route("/recurring/delete/<int:rule_id>", methods=["POST"])
+    @login_required
+    def delete_recurring_rule(rule_id: int) -> Any:
+        user_id = g.user["id"]
+        rule = _get_owned_rule_or_404(rule_id, user_id)
+        db = database.get_db()
+        db.execute(
+            "DELETE FROM recurring_rules WHERE id = ? AND user_id = ?",
+            (rule_id, user_id),
+        )
+        log_activity(
+            db,
+            user_id,
+            "recurring_deleted",
+            "recurring",
+            f"Deleted recurring rule '{rule['title']}' (existing assignments preserved).",
+            rule_id,
+        )
+        db.commit()
+        flash("Recurring rule deleted. Existing generated assignments were kept.", "success")
+        return redirect(url_for("recurring"))
+
+    # ------------------------------------------------------------------
+    # Activity History (Feature M)
+    # ------------------------------------------------------------------
+    @app.route("/activity")
+    @login_required
+    def activity_history() -> Any:
+        user_id = g.user["id"]
+        entity_filter = request.args.get("type", "").strip()
+        allowed_types = ("assignment", "subject", "subtask", "attachment", "focus", "recurring", "account")
+        db = database.get_db()
+
+        if entity_filter in allowed_types:
+            rows = db.execute(
+                """
+                SELECT * FROM activity_logs
+                WHERE user_id = ? AND entity_type = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT 150
+                """,
+                (user_id, entity_filter),
+            ).fetchall()
+        else:
+            entity_filter = ""
+            rows = db.execute(
+                """
+                SELECT * FROM activity_logs
+                WHERE user_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT 150
+                """,
+                (user_id,),
+            ).fetchall()
+
+        return render_template(
+            "activity.html",
+            logs=rows,
+            entity_filter=entity_filter,
+            allowed_types=allowed_types,
+        )
+
+    @app.route("/activity/recent")
+    @login_required
+    def recent_activity_json() -> Any:
+        user_id = g.user["id"]
+        db = database.get_db()
+        rows = db.execute(
+            """
+            SELECT action, entity_type, entity_id, description, created_at
+            FROM activity_logs
+            WHERE user_id = ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 6
+            """,
+            (user_id,),
+        ).fetchall()
+        return jsonify({"items": [dict(r) for r in rows]})
+
+    # ------------------------------------------------------------------
+    # Error handlers
+    # ------------------------------------------------------------------
     @app.errorhandler(400)
     def bad_request(error: Any) -> Any:
         return (
@@ -924,6 +2464,20 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
     @app.errorhandler(404)
     def not_found(error: Any) -> Any:
         return render_template("404.html"), 404
+
+    @app.errorhandler(413)
+    def request_too_large(error: Any) -> Any:
+        flash("Uploaded file is too large. Maximum allowed size is 10 MB.", "error")
+        if request.referrer and request.referrer.startswith(request.host_url):
+            return redirect(request.referrer)
+        return (
+            render_template(
+                "500.html",
+                error_title="413 — File Too Large",
+                error_message="Uploaded file exceeds the 10 MB limit. Please upload a smaller file.",
+            ),
+            413,
+        )
 
     @app.errorhandler(500)
     def internal_error(error: Any) -> Any:

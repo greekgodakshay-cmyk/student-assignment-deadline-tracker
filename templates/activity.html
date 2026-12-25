@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Activity History &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1>Activity History</h1>
+        <p class="muted">Timestamped audit trail of your coursework actions, restricted strictly to your account.</p>
+    </div>
+    <div class="page-actions">
+        <a href="{{ url_for('activity_history') }}" class="btn {% if not entity_filter %}btn-primary{% else %}btn-outline{% endif %} btn-sm">All</a>
+        {% for t in allowed_types %}
+            <a href="{{ url_for('activity_history', type=t) }}" class="btn {% if entity_filter == t %}btn-primary{% else %}btn-outline{% endif %} btn-sm">{{ t|capitalize }}</a>
+        {% endfor %}
+    </div>
+</div>
+
+<section class="card section-card">
+    {% if logs %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Timestamp</th>
+                        <th>Category</th>
+                        <th>Action</th>
+                        <th>Description</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for ev in logs %}
+                    <tr>
+                        <td class="tabular-num muted small">{{ ev.created_at }}</td>
+                        <td><span class="meta-chip">{{ ev.entity_type|capitalize }}</span></td>
+                        <td><span class="badge badge-status-in-progress">{{ ev.action|replace('_', ' ')|title }}</span></td>
+                        <td>{{ ev.description }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="empty-state">No activity recorded for this filter yet.</p>
+    {% endif %}
+</section>
+{% endblock %}

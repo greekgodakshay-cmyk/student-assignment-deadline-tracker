@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}Workload Analysis &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1>Workload Analysis</h1>
+        <p class="muted">Daily and weekly pending effort based on estimated completion times, highlighting overloaded days.</p>
+    </div>
+    <form action="{{ url_for('workload') }}" method="get" class="inline-limit-form">
+        <label for="limit-hours" class="muted small">Daily limit (hrs):</label>
+        <input type="number" id="limit-hours" name="limit_hours" min="1" max="16" step="0.5" value="{{ '%.1f'|format(limit_hours) }}" class="limit-input">
+        <button type="submit" class="btn btn-outline btn-sm">Update</button>
+    </form>
+</div>
+
+<section class="stats-grid stats-grid-4">
+    <article class="stat-card {% if workload.overdue_count > 0 %}stat-overdue has-overdue{% endif %}">
+        <span class="stat-label">Overdue Effort ({{ workload.overdue_count }})</span>
+        <strong class="stat-value tabular-num">{{ workload.overdue_label }}</strong>
+    </article>
+    <article class="stat-card stat-progress">
+        <span class="stat-label">This Week (Next 7 Days)</span>
+        <strong class="stat-value tabular-num">{{ workload.this_week_label }}</strong>
+    </article>
+    <article class="stat-card">
+        <span class="stat-label">Next Week (Days 8&ndash;14)</span>
+        <strong class="stat-value tabular-num">{{ workload.next_week_label }}</strong>
+    </article>
+    <article class="stat-card {% if workload.overloaded_days %}stat-overdue has-overdue{% endif %}">
+        <span class="stat-label">Overloaded Days (&gt; {{ workload.daily_limit_label }})</span>
+        <strong class="stat-value tabular-num">{{ workload.overloaded_days|length }}</strong>
+    </article>
+</section>
+
+<section class="card section-card">
+    <div class="section-head">
+        <h2>14-Day Daily Pending Workload</h2>
+        <span class="count-pill tabular-num">Limit: {{ workload.daily_limit_label }}/day</span>
+    </div>
+
+    <div class="svg-chart-wrap">
+        {% set limit_y = 178 - ((workload.daily_limit_minutes / workload.max_day_minutes) * 140)|round(1) %}
+        <svg viewBox="0 0 760 225" class="chart-svg" role="img" aria-label="14-day daily workload chart">
+            <line x1="36" y1="{{ limit_y }}" x2="746" y2="{{ limit_y }}" class="chart-limit-line"></line>
+            <text x="744" y="{{ limit_y - 5 }}" text-anchor="end" class="chart-limit-label">Limit {{ workload.daily_limit_label }}</text>
+            {% for d in workload.daily %}
+                {% set bx = 42 + loop.index0 * 50 %}
+                {% set bh = ((d.minutes / workload.max_day_minutes) * 140)|round(1) if workload.max_day_minutes > 0 else 0 %}
+                {% set by = 178 - bh %}
+                <g>
+                    <rect x="{{ bx }}" y="{{ by }}" width="34" height="{{ bh if bh > 0 else 2 }}" rx="3"
+                        class="{% if d.overloaded %}chart-bar-danger{% elif d.minutes == 0 %}chart-bar-zero{% else %}chart-bar-gold{% endif %}">
+                        <title>{{ d.label }}: {{ d.hours_label }} ({{ d.count }} task(s))</title>
+                    </rect>
+                    {% if d.minutes > 0 %}
+                        <text x="{{ bx + 17 }}" y="{{ by - 5 }}" text-anchor="middle" class="chart-value-label">{{ d.hours_label }}</text>
+                    {% endif %}
+                    <text x="{{ bx + 17 }}" y="196" text-anchor="middle" class="chart-axis-label">{{ d.day_short }}</text>
+                    <text x="{{ bx + 17 }}" y="210" text-anchor="middle" class="chart-axis-sub">{{ d.date[5:] }}</text>
+                </g>
+            {% endfor %}
+        </svg>
+    </div>
+
+    {% if workload.overloaded_days %}
+        <div class="overload-callout">
+            <strong>Overloaded Days Detected:</strong>
+            {% for od in workload.overloaded_days %}
+                <span class="badge badge-overdue">{{ od.label }}: {{ od.hours_label }} ({{ od.count }} tasks)</span>
+            {% endfor %}
+        </div>
+    {% else %}
+        <p class="muted small">No overloaded days in the next 14 days at your {{ workload.daily_limit_label }}/day threshold.</p>
+    {% endif %}
+</section>
+
+<section class="card section-card">
+    <div class="section-head">
+        <h2>Suggested Completion Order</h2>
+        <span class="muted small">Ranked by deadline proximity, priority, effort, and status.</span>
+    </div>
+    {% if workload.suggested_order %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>Score</th>
+                        <th>Assignment</th>
+                        <th>Due Date</th>
+                        <th>Effort</th>
+                        <th>Reason</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in workload.suggested_order %}
+                    <tr class="{% if item.is_overdue %}row-overdue{% endif %}">
+                        <td class="tabular-num"><strong>{{ loop.index }}</strong></td>
+                        <td><span class="rec-score-pill tabular-num">{{ item.score }}</span></td>
+                        <td>
+                            <a href="{{ url_for('assignment_detail', assignment_id=item.id) }}" class="table-title-link">{{ item.title }}</a>
+                            <div class="muted small">{{ item.subject_name }}</div>
+                        </td>
+                        <td class="tabular-num {% if item.is_overdue %}overdue-text{% endif %}">{{ item.due_date }}</td>
+                        <td class="tabular-num">{{ item.estimated_label }}</td>
+                        <td class="muted small">{{ item.reason }}</td>
+                        <td><a href="{{ url_for('focus_timer', assignment_id=item.id) }}" class="btn btn-outline btn-sm">Start Focus</a></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="empty-state">No pending assignments right now.</p>
+    {% endif %}
+</section>
+{% endblock %}

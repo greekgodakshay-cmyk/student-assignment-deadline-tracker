@@ -6,10 +6,13 @@
     <div>
         <h1>{{ 'Edit Assignment' if mode == 'edit' else 'Add Assignment' }}</h1>
         <p class="muted">
-            {{ 'Update the assignment details, deadline, priority, or status.' if mode == 'edit' else 'Create a new assignment linked to one of your subjects.' }}
+            {{ 'Update the assignment details, deadline, priority, estimated effort, or status.' if mode == 'edit' else 'Create a new assignment linked to one of your subjects, optionally with recurrence.' }}
         </p>
     </div>
     <div class="page-actions">
+        {% if mode == 'edit' and assignment %}
+            <a href="{{ url_for('assignment_detail', assignment_id=assignment.id) }}" class="btn btn-outline">View Details</a>
+        {% endif %}
         <a href="{{ url_for('assignments') }}" class="btn btn-outline">&larr; Back to Assignments</a>
     </div>
 </div>
@@ -68,7 +71,7 @@
                 </div>
             </div>
 
-            <div class="form-row">
+            <div class="form-row form-row-3">
                 <div class="form-group">
                     <label for="assignment-priority">Priority <span class="required">*</span></label>
                     <select id="assignment-priority" name="priority" required>
@@ -86,6 +89,20 @@
                         {% endfor %}
                     </select>
                 </div>
+
+                <div class="form-group">
+                    <label for="assignment-est">Estimated Time (minutes)</label>
+                    <input
+                        type="number"
+                        id="assignment-est"
+                        name="estimated_minutes"
+                        min="0"
+                        max="6000"
+                        step="5"
+                        value="{{ form_data.estimated_minutes }}"
+                        placeholder="e.g., 90"
+                    >
+                </div>
             </div>
 
             <div class="form-group">
@@ -98,6 +115,43 @@
                     placeholder="Notes, submission instructions, or chapters to cover (max 2,000 characters)..."
                 >{{ form_data.description }}</textarea>
             </div>
+
+            {% if mode == 'add' %}
+            <fieldset class="inline-fieldset">
+                <legend>Recurrence (Optional)</legend>
+                <div class="form-row form-row-3">
+                    <div class="form-group">
+                        <label for="rec-frequency">Repeat</label>
+                        <select id="rec-frequency" name="recurrence_frequency">
+                            <option value="" {% if not form_data.recurrence_frequency %}selected{% endif %}>One-time (No repeat)</option>
+                            <option value="daily" {% if form_data.recurrence_frequency == 'daily' %}selected{% endif %}>Daily</option>
+                            <option value="weekly" {% if form_data.recurrence_frequency == 'weekly' %}selected{% endif %}>Weekly</option>
+                            <option value="monthly" {% if form_data.recurrence_frequency == 'monthly' %}selected{% endif %}>Monthly</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="rec-interval">Every N periods</label>
+                        <input
+                            type="number"
+                            id="rec-interval"
+                            name="recurrence_interval"
+                            min="1"
+                            max="30"
+                            value="{{ form_data.recurrence_interval or '1' }}"
+                        >
+                    </div>
+                    <div class="form-group">
+                        <label for="rec-end-date">End Date (Optional)</label>
+                        <input
+                            type="date"
+                            id="rec-end-date"
+                            name="recurrence_end_date"
+                            value="{{ form_data.recurrence_end_date }}"
+                        >
+                    </div>
+                </div>
+            </fieldset>
+            {% endif %}
 
             <div class="form-actions">
                 <button type="submit" class="btn btn-primary">

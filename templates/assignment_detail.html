@@ -1,0 +1,261 @@
+{% extends "base.html" %}
+{% block title %}{{ assignment.title }} &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <div class="detail-badges-row">
+            <span class="badge badge-priority-{{ assignment.priority|lower }}">{{ assignment.priority }} Priority</span>
+            <span class="badge badge-status-{{ assignment.status|lower|replace(' ', '-') }}">{{ assignment.status }}</span>
+            {% if is_overdue %}
+                <span class="badge badge-overdue">Overdue</span>
+            {% endif %}
+            {% if recurring_rule %}
+                <span class="meta-chip">Repeats {{ recurring_rule.frequency }}{% if recurring_rule.interval_value > 1 %} (every {{ recurring_rule.interval_value }}){% endif %}</span>
+            {% endif %}
+        </div>
+        <h1>{{ assignment.title }}</h1>
+        <p class="muted">
+            {{ assignment.subject_name }}{% if assignment.subject_code %} ({{ assignment.subject_code }}){% endif %}
+            &middot; Due <strong class="tabular-num {% if is_overdue %}overdue-text{% endif %}">{{ assignment.due_date }}</strong>
+            {% if assignment.status != 'Completed' %}
+                {% if days_diff < 0 %}
+                    (<span class="overdue-text tabular-num">{{ days_diff|abs }} day{{ 's' if (days_diff|abs) != 1 else '' }} overdue</span>)
+                {% elif days_diff == 0 %}
+                    (Due today)
+                {% else %}
+                    (<span class="tabular-num">{{ days_diff }} day{{ 's' if days_diff != 1 else '' }} left</span>)
+                {% endif %}
+            {% endif %}
+        </p>
+    </div>
+    <div class="page-actions">
+        <a href="{{ url_for('focus_timer', assignment_id=assignment.id) }}" class="btn btn-primary">Start Focus Timer</a>
+        <a href="{{ url_for('edit_assignment', assignment_id=assignment.id) }}" class="btn btn-outline">Edit</a>
+        <form
+            action="{{ url_for('delete_assignment', assignment_id=assignment.id) }}"
+            method="post"
+            class="inline-form"
+            data-confirm="Delete assignment '{{ assignment.title }}' and all its subtasks/attachments?"
+        >
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="btn btn-danger">Delete</button>
+        </form>
+        <a href="{{ url_for('assignments') }}" class="btn btn-outline">&larr; All Assignments</a>
+    </div>
+</div>
+
+<div class="detail-meta-grid">
+    <article class="stat-card">
+        <span class="stat-label">Estimated Effort</span>
+        <strong class="stat-value tabular-num">{{ assignment.estimated_minutes|duration_label }}</strong>
+    </article>
+    <article class="stat-card stat-progress">
+        <span class="stat-label">Subtask Progress</span>
+        <strong class="stat-value tabular-num">{{ sub_pct }}%</strong>
+        <span class="muted small tabular-num">{{ sub_done }} / {{ sub_total }} done</span>
+    </article>
+    <article class="stat-card stat-completed">
+        <span class="stat-label">Focus Time Logged</span>
+        <strong class="stat-value tabular-num">{{ focus_minutes|duration_label }}</strong>
+    </article>
+    <article class="stat-card {% if is_overdue %}stat-overdue has-overdue{% endif %}">
+        <span class="stat-label">Urgency Score</span>
+        <strong class="stat-value tabular-num">{{ urgency_score }}</strong>
+        <span class="muted small">{{ urgency_reason }}</span>
+    </article>
+</div>
+
+<div class="detail-grid">
+    <div class="detail-main-col">
+        <section class="card section-card">
+            <div class="section-head">
+                <h2>Details &amp; Quick Status</h2>
+                <form action="{{ url_for('update_assignment_status', assignment_id=assignment.id) }}" method="post" class="inline-status-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="return_to" value="detail">
+                    <label class="sr-only" for="detail-status">Status</label>
+                    <select id="detail-status" name="status">
+                        {% for st in allowed_statuses %}
+                            <option value="{{ st }}" {% if assignment.status == st %}selected{% endif %}>{{ st }}</option>
+                        {% endfor %}
+                    </select>
+                    <button type="submit" class="btn btn-primary btn-sm">Update Status</button>
+                </form>
+            </div>
+            {% if assignment.description %}
+                <p class="detail-description">{{ assignment.description }}</p>
+            {% else %}
+                <p class="muted">No description provided. Click Edit to add instructions or notes.</p>
+            {% endif %}
+        </section>
+
+        <section class="card section-card" id="subtasks">
+            <div class="section-head">
+                <div class="section-title-group">
+                    <h2>Subtask Checklist</h2>
+                    <span class="count-pill tabular-num">{{ sub_done }} / {{ sub_total }} ({{ sub_pct }}%)</span>
+                </div>
+            </div>
+
+            {% if sub_total > 0 %}
+                <div class="progress-track subtask-progress-bar" role="progressbar" aria-valuenow="{{ sub_pct }}" aria-valuemin="0" aria-valuemax="100">
+                    <div class="progress-fill" style="width: {{ sub_pct }}%;"></div>
+                </div>
+            {% endif %}
+
+            <form action="{{ url_for('add_subtask', assignment_id=assignment.id) }}" method="post" class="inline-add-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <label class="sr-only" for="new-subtask-title">New subtask</label>
+                <input
+                    type="text"
+                    id="new-subtask-title"
+                    name="title"
+                    maxlength="160"
+                    required
+                    placeholder="Add a checklist step (e.g., Draw ER diagram)..."
+                >
+                <button type="submit" class="btn btn-primary btn-sm">+ Add Step</button>
+            </form>
+
+            {% if subtasks %}
+                <ul class="subtask-list">
+                    {% for st in subtasks %}
+                    <li class="subtask-item {% if st.is_completed %}is-done{% endif %}">
+                        <form action="{{ url_for('toggle_subtask', subtask_id=st.id) }}" method="post" class="inline-form">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button
+                                type="submit"
+                                class="subtask-check-btn {% if st.is_completed %}checked{% endif %}"
+                                aria-label="Mark '{{ st.title }}' as {{ 'incomplete' if st.is_completed else 'completed' }}"
+                                title="Toggle completion"
+                            >
+                                {% if st.is_completed %}&#10003;{% endif %}
+                            </button>
+                        </form>
+                        <form action="{{ url_for('edit_subtask', subtask_id=st.id) }}" method="post" class="subtask-edit-form">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <input
+                                type="text"
+                                name="title"
+                                value="{{ st.title }}"
+                                maxlength="160"
+                                class="subtask-title-input"
+                                aria-label="Edit subtask title"
+                            >
+                            <button type="submit" class="btn btn-outline btn-sm">Save</button>
+                        </form>
+                        <form
+                            action="{{ url_for('delete_subtask', subtask_id=st.id) }}"
+                            method="post"
+                            class="inline-form"
+                            data-confirm="Delete subtask '{{ st.title }}'?"
+                        >
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                        </form>
+                    </li>
+                    {% endfor %}
+                </ul>
+            {% else %}
+                <p class="empty-state">No subtasks yet. Break this assignment into smaller steps above.</p>
+            {% endif %}
+        </section>
+
+        <section class="card section-card" id="attachments">
+            <div class="section-head">
+                <div class="section-title-group">
+                    <h2>Local Attachments</h2>
+                    <span class="count-pill tabular-num">{{ attachments|length }}</span>
+                </div>
+            </div>
+
+            <form
+                action="{{ url_for('upload_attachment', assignment_id=assignment.id) }}"
+                method="post"
+                enctype="multipart/form-data"
+                class="upload-form"
+            >
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <label class="sr-only" for="attachment-file">Choose file</label>
+                <input type="file" id="attachment-file" name="file" required>
+                <button type="submit" class="btn btn-primary btn-sm">Upload File</button>
+            </form>
+            <p class="muted small upload-hint">Max 10 MB per file. Stored locally and privately. Allowed: {{ allowed_extensions|join(', ') }}</p>
+
+            {% if attachments %}
+                <ul class="attachment-list">
+                    {% for att in attachments %}
+                    <li class="attachment-item">
+                        <div class="attachment-info">
+                            <strong class="attachment-name">{{ att.original_filename }}</strong>
+                            <span class="muted small tabular-num">{{ att.file_size|filesize_label }} &middot; {{ att.uploaded_at }}</span>
+                        </div>
+                        <div class="action-cell">
+                            <a href="{{ url_for('download_attachment', attachment_id=att.id) }}" class="btn btn-outline btn-sm">Download</a>
+                            <form
+                                action="{{ url_for('delete_attachment', attachment_id=att.id) }}"
+                                method="post"
+                                class="inline-form"
+                                data-confirm="Remove attachment '{{ att.original_filename }}'?"
+                            >
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <button type="submit" class="btn btn-danger btn-sm">Remove</button>
+                            </form>
+                        </div>
+                    </li>
+                    {% endfor %}
+                </ul>
+            {% else %}
+                <p class="empty-state">No reference files attached yet.</p>
+            {% endif %}
+        </section>
+    </div>
+
+    <aside class="detail-side-col">
+        <section class="card section-card">
+            <div class="section-head">
+                <h2>Focus Sessions</h2>
+                <a href="{{ url_for('focus_timer', assignment_id=assignment.id) }}" class="text-link">Timer &rarr;</a>
+            </div>
+            {% if focus_sessions %}
+                <ul class="compact-list">
+                    {% for fs in focus_sessions %}
+                    <li>
+                        <span class="badge badge-status-{{ 'completed' if fs.mode == 'focus' else 'in-progress' }}">
+                            {{ fs.mode|replace('_', ' ')|title }}
+                        </span>
+                        <strong class="tabular-num">{{ fs.duration_minutes }}m</strong>
+                        <span class="muted small tabular-num">{{ fs.completed_at }}</span>
+                    </li>
+                    {% endfor %}
+                </ul>
+            {% else %}
+                <p class="empty-state">No focus sessions recorded for this task yet.</p>
+            {% endif %}
+        </section>
+
+        <section class="card section-card">
+            <div class="section-head">
+                <h2>Activity Log</h2>
+                <a href="{{ url_for('activity_history') }}" class="text-link">All &rarr;</a>
+            </div>
+            {% if activities %}
+                <ul class="activity-compact">
+                    {% for ev in activities %}
+                    <li class="activity-compact-item">
+                        <span class="activity-dot" aria-hidden="true"></span>
+                        <div>
+                            <p class="activity-text">{{ ev.description }}</p>
+                            <span class="activity-time tabular-num">{{ ev.created_at }}</span>
+                        </div>
+                    </li>
+                    {% endfor %}
+                </ul>
+            {% else %}
+                <p class="empty-state">No recent changes recorded for this assignment.</p>
+            {% endif %}
+        </section>
+    </aside>
+</div>
+{% endblock %}

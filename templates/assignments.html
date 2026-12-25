@@ -5,10 +5,12 @@
 <div class="page-head">
     <div>
         <h1>Assignments</h1>
-        <p class="muted">Search, filter, sort, and update your coursework deadlines.</p>
+        <p class="muted">Search, filter, sort, track subtasks, and manage your coursework deadlines.</p>
     </div>
     <div class="page-actions">
         <a href="{{ url_for('add_assignment') }}" class="btn btn-primary">+ Add Assignment</a>
+        <a href="{{ url_for('calendar_view') }}" class="btn btn-outline">Calendar</a>
+        <a href="{{ url_for('export_pdf_report', subject_id=filters.subject_id or None) }}" class="btn btn-outline">Export PDF</a>
     </div>
 </div>
 
@@ -22,7 +24,7 @@
                     id="filter-q"
                     name="q"
                     value="{{ filters.q }}"
-                    placeholder="Title or description..."
+                    placeholder="Title, description, or subject..."
                 >
             </div>
 
@@ -59,12 +61,35 @@
             </div>
 
             <div class="form-group">
+                <label for="filter-deadline">Deadline Window</label>
+                <select id="filter-deadline" name="deadline">
+                    <option value="">Any Deadline</option>
+                    <option value="overdue" {% if filters.deadline == 'overdue' %}selected{% endif %}>Overdue</option>
+                    <option value="today" {% if filters.deadline == 'today' %}selected{% endif %}>Due Today</option>
+                    <option value="week" {% if filters.deadline == 'week' %}selected{% endif %}>Next 7 Days</option>
+                    <option value="upcoming" {% if filters.deadline == 'upcoming' %}selected{% endif %}>All Upcoming</option>
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label for="filter-due-from">Due From</label>
+                <input type="date" id="filter-due-from" name="due_from" value="{{ filters.due_from }}">
+            </div>
+
+            <div class="form-group">
+                <label for="filter-due-to">Due To</label>
+                <input type="date" id="filter-due-to" name="due_to" value="{{ filters.due_to }}">
+            </div>
+
+            <div class="form-group">
                 <label for="filter-sort">Sort By</label>
                 <select id="filter-sort" name="sort">
+                    <option value="urgency" {% if filters.sort == 'urgency' %}selected{% endif %}>Urgency Score (Highest First)</option>
                     <option value="due_asc" {% if filters.sort == 'due_asc' %}selected{% endif %}>Due Date (Earliest First)</option>
                     <option value="priority" {% if filters.sort == 'priority' %}selected{% endif %}>Priority (High First)</option>
                     <option value="status" {% if filters.sort == 'status' %}selected{% endif %}>Status</option>
-                    <option value="newest" {% if filters.sort == 'newest' %}selected{% endif %}>Newest Added</option>
+                    <option value="newest" {% if filters.sort == 'newest' %}selected{% endif %}>Newest Created</option>
+                    <option value="created_asc" {% if filters.sort == 'created_asc' %}selected{% endif %}>Oldest Created</option>
                 </select>
             </div>
         </div>
@@ -96,7 +121,7 @@
                         <th>Assignment</th>
                         <th>Subject</th>
                         <th>Due Date</th>
-                        <th>Priority</th>
+                        <th>Priority / Est.</th>
                         <th>Status</th>
                         <th>Quick Status</th>
                         <th>Actions</th>
@@ -107,13 +132,27 @@
                     <tr class="{% if a.is_overdue %}row-overdue{% endif %}">
                         <td>
                             <div class="assignment-title-cell">
-                                <strong>{{ a.title }}</strong>
+                                <a href="{{ url_for('assignment_detail', assignment_id=a.id) }}" class="table-title-link">{{ a.title }}</a>
                                 {% if a.is_overdue %}
                                     <span class="badge badge-overdue">Overdue</span>
+                                {% endif %}
+                                {% if a.recurring_rule_id %}
+                                    <span class="meta-chip" title="Generated from recurring schedule">Recurring</span>
+                                {% endif %}
+                                {% if a.attachment_count > 0 %}
+                                    <span class="meta-chip tabular-num" title="{{ a.attachment_count }} attachment(s)">&#128206; {{ a.attachment_count }}</span>
                                 {% endif %}
                             </div>
                             {% if a.description %}
                                 <p class="table-desc">{{ a.description }}</p>
+                            {% endif %}
+                            {% if a.subtask_total > 0 %}
+                                <div class="mini-progress-wrap">
+                                    <div class="progress-track progress-track-sm">
+                                        <div class="progress-fill" style="width: {{ a.subtask_pct }}%;"></div>
+                                    </div>
+                                    <span class="mini-progress-label tabular-num">{{ a.subtask_done }}/{{ a.subtask_total }} subtasks ({{ a.subtask_pct }}%)</span>
+                                </div>
                             {% endif %}
                         </td>
                         <td>
@@ -123,7 +162,12 @@
                             {% endif %}
                         </td>
                         <td class="tabular-num {% if a.is_overdue %}overdue-text{% endif %}">{{ a.due_date }}</td>
-                        <td><span class="badge badge-priority-{{ a.priority|lower }}">{{ a.priority }}</span></td>
+                        <td>
+                            <div class="stack-badges">
+                                <span class="badge badge-priority-{{ a.priority|lower }}">{{ a.priority }}</span>
+                                <span class="muted small tabular-num">{{ a.estimated_minutes|duration_label }}</span>
+                            </div>
+                        </td>
                         <td><span class="badge badge-status-{{ a.status|lower|replace(' ', '-') }}">{{ a.status }}</span></td>
                         <td>
                             <form action="{{ url_for('update_assignment_status', assignment_id=a.id) }}" method="post" class="inline-status-form">
@@ -140,12 +184,13 @@
                         </td>
                         <td>
                             <div class="action-cell">
+                                <a href="{{ url_for('assignment_detail', assignment_id=a.id) }}" class="btn btn-outline btn-sm">Details</a>
                                 <a href="{{ url_for('edit_assignment', assignment_id=a.id) }}" class="btn btn-outline btn-sm">Edit</a>
                                 <form
                                     action="{{ url_for('delete_assignment', assignment_id=a.id) }}"
                                     method="post"
                                     class="inline-form"
-                                    data-confirm="Delete assignment '{{ a.title }}'?"
+                                    data-confirm="Delete assignment '{{ a.title }}' and its subtasks/attachments?"
                                 >
                                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                     <button type="submit" class="btn btn-danger btn-sm">Delete</button>
