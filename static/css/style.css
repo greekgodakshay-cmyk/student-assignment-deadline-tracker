@@ -880,40 +880,12 @@ body.auth-page .flash-error {
     }
 }
 
-/* Respect OS reduced-motion by default while honoring explicit user toggle */
-@media (prefers-reduced-motion: reduce) {
-    :root:not([data-motion="on"]) .radar-sweep,
-    :root:not([data-motion="on"]) .radar-ping {
-        animation: none;
-    }
-
-    :root:not([data-motion="on"]) .radar-sweep {
-        transform: rotate(36deg);
-    }
-
-    :root:not([data-motion="on"]) .radar-ping {
-        opacity: 0.78;
-    }
-}
-
-:root[data-motion="reduced"] .radar-sweep,
-:root[data-motion="reduced"] .radar-ping {
-    animation: none;
-}
-
-:root[data-motion="reduced"] .radar-sweep {
-    transform: rotate(36deg);
-}
-
-:root[data-motion="reduced"] .radar-ping {
-    opacity: 0.78;
-}
-
-:root[data-motion="on"] .radar-sweep {
+/* Keep the calm, slow decorative radar animation running continuously without controls */
+.radar-sweep {
     animation: radar-sweep-rotate 9s linear infinite;
 }
 
-:root[data-motion="on"] .radar-ping {
+.radar-ping {
     animation: radar-ping-blink 3.6s ease-in-out infinite;
 }
 

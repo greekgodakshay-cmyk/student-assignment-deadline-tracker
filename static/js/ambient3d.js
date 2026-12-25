@@ -3,26 +3,18 @@
  *
  * Uses simple 3D rotation matrices and perspective projection in plain JavaScript
  * (no Three.js, no WebGL, no CDNs). Adapts automatically to light/dark theme,
- * pauses when the tab is hidden, and respects prefers-reduced-motion with a
- * static emblem fallback — no visible player controls.
+ * runs smoothly in a continuous silent loop with no visible controls, and
+ * pauses automatically when the browser tab is hidden.
  */
 (function () {
     "use strict";
 
-    function osPrefersReduced() {
-        try {
-            return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
-        } catch (e) {
-            return false;
-        }
-    }
-
     function shouldAnimate() {
-        return !osPrefersReduced();
+        return true;
     }
 
     function syncMotionUI() {
-        document.documentElement.setAttribute("data-motion", shouldAnimate() ? "on" : "reduced");
+        document.documentElement.setAttribute("data-motion", "on");
     }
 
     // Build icosahedron vertices & edges mathematically (golden ratio)
@@ -317,18 +309,5 @@
                 controllers.push(ctrl);
             }
         });
-
-        if (window.matchMedia) {
-            var mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-            var onChange = function () {
-                syncMotionUI();
-                controllers.forEach(function (ctrl) { ctrl(); });
-            };
-            if (typeof mq.addEventListener === "function") {
-                mq.addEventListener("change", onChange);
-            } else if (typeof mq.addListener === "function") {
-                mq.addListener(onChange);
-            }
-        }
     });
 })();

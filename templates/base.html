@@ -23,11 +23,7 @@
         root.setAttribute("data-theme-preference", pref);
         root.setAttribute("data-theme", effective);
         root.style.colorScheme = effective;
-        var osReduced = false;
-        try {
-            osReduced = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
-        } catch (e) {}
-        root.setAttribute("data-motion", osReduced ? "reduced" : "on");
+        root.setAttribute("data-motion", "on");
     })();
     </script>
     <link rel="icon" href="{{ url_for('static', filename='images/favicon.ico', v='3') }}" sizes="any">
@@ -35,7 +31,7 @@
     <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='images/favicon-32x32.png', v='3') }}">
     <link rel="icon" type="image/png" sizes="16x16" href="{{ url_for('static', filename='images/favicon-16x16.png', v='3') }}">
     <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='images/apple-touch-icon.png', v='3') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='10') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='11') }}">
 </head>
 <body class="{% block body_class %}{% endblock %}">
     <header class="site-header">
@@ -162,6 +158,6 @@
     </footer>
 
     <script src="{{ url_for('static', filename='js/script.js', v='4') }}" defer></script>
-    <script src="{{ url_for('static', filename='js/ambient3d.js', v='2') }}" defer></script>
+    <script src="{{ url_for('static', filename='js/ambient3d.js', v='3') }}" defer></script>
 </body>
 </html>
