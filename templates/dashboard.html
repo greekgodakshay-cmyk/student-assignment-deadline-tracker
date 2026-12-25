@@ -12,35 +12,61 @@
             <a href="{{ url_for('export_pdf_report') }}" class="btn btn-outline">PDF Report</a>
         </div>
     </div>
-    <div class="ambient-3d-stage" aria-label="Decorative 3D orbital radar visual">
-        <canvas class="ambient-3d-canvas" data-ambient-3d width="180" height="180" aria-hidden="true"></canvas>
-        <div class="ambient-3d-meta">
+    <div class="ambient-3d-stage" data-radar-stage aria-label="Academic Radar showing active assignments">
+        <canvas
+            class="ambient-3d-canvas"
+            data-ambient-3d
+            width="200"
+            height="150"
+            role="img"
+            aria-label="Academic Radar: {{ radar_data.status_text }}"
+            {% if radar_data.nodes %}tabindex="0"{% endif %}
+        ></canvas>
+        <div class="ambient-3d-meta" data-radar-meta>
             <span class="ambient-3d-label">Academic Radar</span>
+            <span class="ambient-3d-status tabular-num" data-radar-status>{{ radar_data.status_text }}</span>
+            <span class="ambient-3d-hint" data-radar-hint></span>
         </div>
+        <script type="application/json" data-radar-payload>{{ radar_data | tojson }}</script>
     </div>
 </section>
 
 <section class="stats-grid" aria-label="Assignment statistics">
-    <article class="stat-card stat-total">
-        <span class="stat-label">Total Assignments</span>
+    <a href="{{ url_for('assignments') }}" class="stat-card stat-total stat-card-link" aria-label="Total Assignments: {{ stats.total }}. View all assignments.">
+        <span class="stat-label-row">
+            <span class="stat-label">Total Assignments</span>
+            <span class="stat-arrow" aria-hidden="true">&rarr;</span>
+        </span>
         <strong class="stat-value tabular-num">{{ stats.total }}</strong>
-    </article>
-    <article class="stat-card stat-pending">
-        <span class="stat-label">Pending</span>
+    </a>
+    <a href="{{ url_for('assignments', status='Pending') }}" class="stat-card stat-pending stat-card-link" aria-label="Pending: {{ stats.pending }}. View pending assignments.">
+        <span class="stat-label-row">
+            <span class="stat-label">Pending</span>
+            <span class="stat-arrow" aria-hidden="true">&rarr;</span>
+        </span>
         <strong class="stat-value tabular-num">{{ stats.pending }}</strong>
-    </article>
-    <article class="stat-card stat-progress">
-        <span class="stat-label">In Progress</span>
+    </a>
+    <a href="{{ url_for('assignments', status='In Progress') }}" class="stat-card stat-progress stat-card-link" aria-label="In Progress: {{ stats.in_progress }}. View in progress assignments.">
+        <span class="stat-label-row">
+            <span class="stat-label">In Progress</span>
+            <span class="stat-arrow" aria-hidden="true">&rarr;</span>
+        </span>
         <strong class="stat-value tabular-num">{{ stats.in_progress }}</strong>
-    </article>
-    <article class="stat-card stat-completed">
-        <span class="stat-label">Completed</span>
+    </a>
+    <a href="{{ url_for('assignments', status='Completed') }}" class="stat-card stat-completed stat-card-link" aria-label="Completed: {{ stats.completed }}. View completed assignments.">
+        <span class="stat-label-row">
+            <span class="stat-label">Completed</span>
+            <span class="stat-arrow" aria-hidden="true">&rarr;</span>
+        </span>
         <strong class="stat-value tabular-num">{{ stats.completed }}</strong>
-    </article>
-    <article class="stat-card stat-overdue {% if stats.overdue > 0 %}has-overdue{% endif %}">
-        <span class="stat-label">Overdue</span>
+    </a>
+    <a href="{{ url_for('assignments', deadline='overdue') }}" class="stat-card stat-overdue stat-card-link {% if stats.overdue > 0 %}has-overdue{% endif %}" aria-label="Overdue: {{ stats.overdue }}. View overdue assignments.">
+        <span class="stat-label-row">
+            <span class="stat-label">Overdue</span>
+            <span class="stat-arrow" aria-hidden="true">&rarr;</span>
+        </span>
         <strong class="stat-value tabular-num">{{ stats.overdue }}</strong>
-    </article>
+    </a>
 </section>
 
 {% if stats.total > 0 %}

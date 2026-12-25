@@ -477,3 +477,117 @@ def test_workload_overload_analytics_and_activity_isolation(auth_client, second_
     preview_a = client.get("/notifications/preview").get_json()
     assert "unread_count" in preview_a
     assert "items" in preview_a
+
+
+def test_dashboard_cards_links_counts_empty_states_and_radar_data(auth_client):
+    import json
+    import re
+    from urllib.parse import unquote
+
+    client, token = auth_client
+
+    # Empty state: zero assignments
+    dash_empty = client.get("/dashboard").get_data(as_text=True)
+    assert 'href="/assignments"' in dash_empty
+    assert 'href="/assignments?status=Pending"' in dash_empty
+    assert 'href="/assignments?status=In+Progress"' in dash_empty
+    assert 'href="/assignments?status=Completed"' in dash_empty
+    assert 'href="/assignments?deadline=overdue"' in dash_empty
+    assert "No assignments yet" in dash_empty
+
+    radar_match_empty = re.search(
+        r'<script type="application/json" data-radar-payload>(.*?)</script>',
+        dash_empty,
+        re.DOTALL,
+    )
+    assert radar_match_empty is not None
+    radar_empty = json.loads(radar_match_empty.group(1))
+    assert radar_empty["summary"]["total"] == 0
+    assert radar_empty["nodes"] == []
+    assert radar_empty["status_text"] == "No assignments yet"
+
+    # Empty category messages on /assignments
+    assert "No pending assignments." in client.get("/assignments?status=Pending").get_data(as_text=True)
+    assert "No assignments are in progress." in client.get("/assignments?status=In+Progress").get_data(as_text=True)
+    assert "No completed assignments." in client.get("/assignments?status=Completed").get_data(as_text=True)
+    assert "No overdue assignments." in client.get("/assignments?deadline=overdue").get_data(as_text=True)
+
+    # Populate assignments covering all statuses + overdue (without In Progress so that stays empty)
+    _add_subject(client, token, "Algorithms", "CS201")
+    today = date.today()
+    _add_assignment(
+        client, token, "Overdue Pending Lab", "1",
+        due_date=(today - timedelta(days=3)).isoformat(), priority="High", status="Pending"
+    )
+    _add_assignment(
+        client, token, "Future Pending Quiz", "1",
+        due_date=(today + timedelta(days=2)).isoformat(), priority="Medium", status="Pending"
+    )
+    _add_assignment(
+        client, token, "Completed Past Lab", "1",
+        due_date=(today - timedelta(days=5)).isoformat(), priority="Low", status="Completed"
+    )
+
+    dash_html = client.get("/dashboard").get_data(as_text=True)
+
+    # Extract hrefs and numeric values from all 5 stat cards
+    cards = re.findall(
+        r'<a href="([^"]+)" class="stat-card[^"]*".*?<strong class="stat-value tabular-num">(\d+)</strong>',
+        dash_html,
+        re.DOTALL,
+    )
+    assert len(cards) == 5
+    for href, count_str in cards:
+        expected_count = int(count_str)
+        list_html = client.get(href).get_data(as_text=True)
+        assert f"Assignment List ({expected_count})" in list_html
+
+    # Confirm specific counts: total=3, pending=2, in_progress=0, completed=1, overdue=1
+    card_map = {unquote(href): int(cnt) for href, cnt in cards}
+    assert card_map["/assignments"] == 3
+    assert card_map["/assignments?status=Pending"] == 2
+    assert card_map["/assignments?status=In+Progress"] == 0
+    assert card_map["/assignments?status=Completed"] == 1
+    assert card_map["/assignments?deadline=overdue"] == 1
+
+    # In Progress card target still shows clear empty message
+    assert "No assignments are in progress." in client.get("/assignments?status=In+Progress").get_data(as_text=True)
+    # Overdue card target contains only the overdue pending task, not completed past task
+    overdue_html = client.get("/assignments?deadline=overdue").get_data(as_text=True)
+    assert "Overdue Pending Lab" in overdue_html
+    assert "Completed Past Lab" not in overdue_html
+    assert "Future Pending Quiz" not in overdue_html
+
+    # Academic Radar contains real active assignments only (excludes completed)
+    radar_match = re.search(
+        r'<script type="application/json" data-radar-payload>(.*?)</script>',
+        dash_html,
+        re.DOTALL,
+    )
+    assert radar_match is not None
+    radar_data = json.loads(radar_match.group(1))
+    assert radar_data["summary"]["overdue"] == 1
+    assert radar_data["summary"]["due_soon"] == 1
+    assert radar_data["summary"]["active"] == 2
+    node_titles = [n["title"] for n in radar_data["nodes"]]
+    assert "Overdue Pending Lab" in node_titles
+    assert "Future Pending Quiz" in node_titles
+    assert "Completed Past Lab" not in node_titles
+    assert radar_data["nodes"][0]["url"].startswith("/assignments/")
+    assert "1 overdue" in radar_data["status_text"]
+
+    # When all assignments are completed, radar shows "All caught up"
+    client.post("/assignments/status/1", data={"csrf_token": token, "status": "Completed"})
+    client.post("/assignments/status/2", data={"csrf_token": token, "status": "Completed"})
+    dash_done = client.get("/dashboard").get_data(as_text=True)
+    assert "All caught up" in dash_done
+    radar_done_match = re.search(
+        r'<script type="application/json" data-radar-payload>(.*?)</script>',
+        dash_done,
+        re.DOTALL,
+    )
+    radar_done = json.loads(radar_done_match.group(1))
+    assert radar_done["summary"]["active"] == 0
+    assert radar_done["summary"]["completed"] == 3
+    assert radar_done["nodes"] == []
+

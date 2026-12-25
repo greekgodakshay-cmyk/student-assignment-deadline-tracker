@@ -199,6 +199,124 @@ def rank_recommendations(
     return ranked[:limit] if limit > 0 else ranked
 
 
+def get_assignment_stats(
+    db: sqlite3.Connection,
+    user_id: int,
+    today_str: Optional[str] = None,
+) -> sqlite3.Row:
+    """Compute dashboard/list summary counts using the exact same subject join and filter rules as /assignments."""
+    if today_str is None:
+        today_str = date.today().isoformat()
+    return db.execute(
+        """
+        SELECT
+            COUNT(*) AS total,
+            COALESCE(SUM(CASE WHEN a.status = 'Pending' THEN 1 ELSE 0 END), 0) AS pending,
+            COALESCE(SUM(CASE WHEN a.status = 'In Progress' THEN 1 ELSE 0 END), 0) AS in_progress,
+            COALESCE(SUM(CASE WHEN a.status = 'Completed' THEN 1 ELSE 0 END), 0) AS completed,
+            COALESCE(SUM(CASE WHEN a.due_date < ? AND a.status != 'Completed' THEN 1 ELSE 0 END), 0) AS overdue
+        FROM assignments a
+        JOIN subjects s ON s.id = a.subject_id AND s.user_id = a.user_id
+        WHERE a.user_id = ?
+        """,
+        (today_str, user_id),
+    ).fetchone()
+
+
+def build_radar_data(
+    active_rows: list[sqlite3.Row],
+    stats: dict[str, int] | sqlite3.Row,
+    today: Optional[date] = None,
+    limit: int = 12,
+) -> dict[str, Any]:
+    """Build concise, real-data summary and orbit nodes for the dashboard Academic Radar."""
+    if today is None:
+        today = date.today()
+
+    total = int(stats["total"] or 0)
+    pending = int(stats["pending"] or 0)
+    in_progress = int(stats["in_progress"] or 0)
+    completed = int(stats["completed"] or 0)
+    overdue = int(stats["overdue"] or 0)
+
+    scored: list[tuple[int, str, dict[str, Any]]] = []
+    due_soon_count = 0
+    for row in active_rows:
+        if row["status"] == "Completed":
+            continue
+        due = date.fromisoformat(row["due_date"])
+        days_left = (due - today).days
+        if days_left < 0:
+            state = "overdue"
+            due_label = f"{abs(days_left)}d overdue"
+        elif days_left == 0:
+            state = "due_today"
+            due_label = "Due today"
+            due_soon_count += 1
+        elif days_left == 1:
+            state = "soon"
+            due_label = "Due tomorrow"
+            due_soon_count += 1
+        elif days_left <= 7:
+            state = "soon"
+            due_label = f"Due in {days_left}d"
+            due_soon_count += 1
+        else:
+            state = "later"
+            due_label = f"Due in {days_left}d"
+
+        urgency, _ = score_assignment(row, today=today)
+        scored.append(
+            (
+                -urgency,
+                row["due_date"],
+                {
+                    "id": row["id"],
+                    "title": row["title"],
+                    "subject": row["subject_name"],
+                    "due_date": row["due_date"],
+                    "days_left": days_left,
+                    "due_label": due_label,
+                    "priority": row["priority"],
+                    "status": row["status"],
+                    "state": state,
+                    "estimated_label": format_duration(row["estimated_minutes"]),
+                },
+            )
+        )
+
+    scored.sort(key=lambda item: (item[0], item[1], item[2]["id"]))
+    nodes = [item[2] for item in scored[:limit]]
+
+    if total == 0:
+        status_text = "No assignments yet"
+    elif not scored:
+        status_text = "All caught up"
+    else:
+        parts: list[str] = []
+        if overdue > 0:
+            parts.append(f"{overdue} overdue")
+        if due_soon_count > 0:
+            parts.append(f"{due_soon_count} due soon")
+        if not parts:
+            parts.append(f"{len(scored)} active")
+        status_text = " \u00b7 ".join(parts)
+
+    return {
+        "summary": {
+            "total": total,
+            "pending": pending,
+            "in_progress": in_progress,
+            "completed": completed,
+            "overdue": overdue,
+            "due_soon": due_soon_count,
+            "active": len(scored),
+        },
+        "status_text": status_text,
+        "nodes": nodes,
+    }
+
+
 def advance_date(current: date, frequency: str, interval_value: int = 1) -> date:
     """Advance a date by daily, weekly, or monthly recurrence with month-end clamping."""
     step = max(1, int(interval_value or 1))

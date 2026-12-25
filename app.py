@@ -33,9 +33,11 @@ from services import (
     RECURRENCE_FREQUENCIES,
     build_analytics,
     build_calendar_month,
+    build_radar_data,
     build_workload,
     format_duration,
     format_file_size,
+    get_assignment_stats,
     is_allowed_filename,
     log_activity,
     rank_recommendations,
@@ -569,19 +571,7 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
         today_str = today.isoformat()
         week_end_str = (today + timedelta(days=7)).isoformat()
 
-        stats_row = db.execute(
-            """
-            SELECT
-                COUNT(*) AS total,
-                COALESCE(SUM(CASE WHEN status = 'Pending' THEN 1 ELSE 0 END), 0) AS pending,
-                COALESCE(SUM(CASE WHEN status = 'In Progress' THEN 1 ELSE 0 END), 0) AS in_progress,
-                COALESCE(SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END), 0) AS completed,
-                COALESCE(SUM(CASE WHEN due_date < ? AND status != 'Completed' THEN 1 ELSE 0 END), 0) AS overdue
-            FROM assignments
-            WHERE user_id = ?
-            """,
-            (today_str, user_id),
-        ).fetchone()
+        stats_row = get_assignment_stats(db, user_id, today_str)
 
         upcoming_rows = db.execute(
             """
@@ -656,6 +646,9 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
             (user_id,),
         ).fetchall()
         recommendations = rank_recommendations(active_rows, today=today, limit=5)
+        radar_data = build_radar_data(active_rows, stats_row, today=today, limit=12)
+        for node in radar_data["nodes"]:
+            node["url"] = url_for("assignment_detail", assignment_id=node["id"])
 
         focus_total = int(
             db.execute(
@@ -671,6 +664,7 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
             upcoming=upcoming,
             overdue_items=overdue_items,
             recommendations=recommendations,
+            radar_data=radar_data,
             focus_total_minutes=focus_total,
         )
 
@@ -1025,10 +1019,54 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                 key=lambda item: (-item["urgency_score"], item["due_date"], item["id"])
             )
 
+        only_overdue_view = (
+            overdue_only
+            and not q
+            and not subject_filter
+            and not status_filter
+            and not priority_filter
+            and not due_from
+            and not due_to
+        )
+        only_status_view = (
+            bool(status_filter)
+            and not overdue_only
+            and not q
+            and not subject_filter
+            and not priority_filter
+            and not deadline_filter
+            and not due_from
+            and not due_to
+        )
+        has_any_filter = bool(
+            q
+            or subject_filter
+            or status_filter
+            or priority_filter
+            or deadline_filter
+            or due_from
+            or due_to
+            or overdue_only
+        )
+        if only_overdue_view:
+            empty_message = "No overdue assignments."
+        elif only_status_view and status_filter == "Pending":
+            empty_message = "No pending assignments."
+        elif only_status_view and status_filter == "In Progress":
+            empty_message = "No assignments are in progress."
+        elif only_status_view and status_filter == "Completed":
+            empty_message = "No completed assignments."
+        elif not has_any_filter:
+            empty_message = "No assignments yet."
+        else:
+            empty_message = "No assignments match your current view."
+
         return render_template(
             "assignments.html",
             assignments=assignment_items,
             subjects=_get_user_subjects(user_id),
+            empty_message=empty_message,
+            has_any_filter=has_any_filter,
             filters={
                 "q": q,
                 "subject_id": subject_filter,

@@ -203,10 +203,15 @@
             </table>
         </div>
     {% else %}
-        <p class="empty-state">
-            No assignments match your current view.
-            <a href="{{ url_for('add_assignment') }}">Add a new assignment</a>.
-        </p>
+        <div class="empty-state-block">
+            <p class="empty-state">{{ empty_message }}</p>
+            <div class="empty-state-actions">
+                {% if has_any_filter %}
+                    <a href="{{ url_for('assignments') }}" class="btn btn-outline btn-sm">View all assignments</a>
+                {% endif %}
+                <a href="{{ url_for('add_assignment') }}" class="btn btn-primary btn-sm">+ Add Assignment</a>
+            </div>
+        </div>
     {% endif %}
 </section>
 {% endblock %}
