@@ -2,17 +2,24 @@
 {% block title %}Dashboard &mdash; Student Assignment Tracker{% endblock %}
 
 {% block content %}
-<div class="page-head">
-    <div>
+<section class="card dashboard-hero" aria-label="Dashboard overview">
+    <div class="dashboard-hero-copy">
         <h1>Academic Dashboard</h1>
         <p class="muted">Coursework overview and active deadlines as of <span class="tabular-num">{{ today_iso }}</span>.</p>
+        <div class="page-actions dashboard-hero-actions">
+            <a href="{{ url_for('add_assignment') }}" class="btn btn-primary">+ New Assignment</a>
+            <a href="{{ url_for('focus_timer') }}" class="btn btn-outline">Focus Timer</a>
+            <a href="{{ url_for('export_pdf_report') }}" class="btn btn-outline">PDF Report</a>
+        </div>
     </div>
-    <div class="page-actions">
-        <a href="{{ url_for('add_assignment') }}" class="btn btn-primary">+ New Assignment</a>
-        <a href="{{ url_for('focus_timer') }}" class="btn btn-outline">Focus Timer</a>
-        <a href="{{ url_for('export_pdf_report') }}" class="btn btn-outline">PDF Report</a>
+    <div class="ambient-3d-stage" aria-label="Decorative 3D orbital radar visual">
+        <canvas class="ambient-3d-canvas" data-ambient-3d width="180" height="180" aria-hidden="true"></canvas>
+        <div class="ambient-3d-meta">
+            <span class="ambient-3d-label">Academic Radar</span>
+            <button type="button" class="motion-toggle-btn" data-motion-toggle data-motion-label="short" aria-pressed="true">Pause</button>
+        </div>
     </div>
-</div>
+</section>
 
 <section class="stats-grid" aria-label="Assignment statistics">
     <article class="stat-card stat-total">
