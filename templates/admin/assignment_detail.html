@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}{{ assignment.title }} &mdash; Mentor Portal{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / <a href="{{ url_for('admin.assignments') }}">Assignments</a> / {{ assignment.title }}</nav>
+        <h1>{{ assignment.title }} <span class="badge {{ 'badge-status-completed' if assignment.status == 'Published' else 'badge-status-pending' }}">{{ assignment.status }}</span></h1>
+        <p class="muted">{{ assignment.subject_name }} ({{ assignment.subject_code }}) &middot; Deadline: <strong>{{ assignment.deadline_date }} {{ assignment.deadline_time }} IST</strong> &middot; Max Marks: {{ assignment.max_marks }}</p>
+    </div>
+    <div class="page-actions">
+        {% if assignment.status == 'Draft' %}
+        <form action="{{ url_for('admin.publish_assignment', assignment_id=assignment.id) }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="btn btn-primary btn-sm">Publish Now</button></form>
+        {% endif %}
+        <a href="{{ url_for('admin.edit_assignment', assignment_id=assignment.id) }}" class="btn btn-outline btn-sm">Edit</a>
+        <a href="{{ url_for('admin.export_assignment_csv', assignment_id=assignment.id) }}" class="btn btn-outline btn-sm">Export CSV</a>
+        <form action="{{ url_for('admin.duplicate_assignment', assignment_id=assignment.id) }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="btn btn-outline btn-sm">Duplicate</button></form>
+        <form action="{{ url_for('admin.archive_assignment', assignment_id=assignment.id) }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="btn btn-outline btn-sm">{{ 'Restore' if assignment.status == 'Archived' else 'Archive' }}</button></form>
+    </div>
+</div>
+
+<div class="dashboard-split">
+    <section class="card section-card">
+        <h2>Instructions &amp; Material</h2>
+        <p>{{ assignment.description or 'No description provided.' }}</p>
+        {% if assignment.instructions %}<div class="instruction-box">{{ assignment.instructions }}</div>{% endif %}
+        {% if assignment.attachment_stored_name %}
+            <p><a href="{{ url_for('admin.download_material', assignment_id=assignment.id) }}" class="btn btn-outline btn-sm">Download Reference: {{ assignment.attachment_original_name }} ({{ format_file_size(assignment.attachment_file_size or 0) }})</a></p>
+        {% endif %}
+    </section>
+    <section class="card section-card">
+        <h2>Extend Deadline</h2>
+        <form action="{{ url_for('admin.extend_deadline', assignment_id=assignment.id) }}" method="post" class="stack-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="form-grid-2">
+                <input type="date" name="deadline_date" value="{{ assignment.deadline_date }}" required>
+                <input type="time" name="deadline_time" value="{{ assignment.deadline_time }}" required>
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm">Update Deadline &amp; Notify Students</button>
+        </form>
+    </section>
+</div>
+
+<section class="card section-card">
+    <div class="section-head"><h2>Student Submissions ({{ recipients|length }} assigned)</h2></div>
+    {% if recipients %}
+        <div class="table-wrap">
+            <table>
+                <thead><tr><th>Student</th><th>Status</th><th>Latest Upload</th><th>Evaluation</th></tr></thead>
+                <tbody>
+                    {% for r in recipients %}
+                    <tr class="{{ 'row-overdue' if r.is_overdue else '' }}">
+                        <td>
+                            <a href="{{ url_for('admin.student_detail', student_id=r.student_id) }}" class="table-title-link">{{ r.name }}</a>
+                            <div class="muted small-text">{{ r.usn or r.email }}</div>
+                        </td>
+                        <td><span class="badge {{ 'badge-overdue' if r.is_overdue else 'badge-status-in-progress' }}">{{ 'Overdue' if r.is_overdue else r.progress_status }}</span></td>
+                        <td>
+                            {% if r.submission %}
+                                <div><strong>v{{ r.submission.version_number }}</strong> &middot; {{ r.submission.original_filename }} {% if r.submission.is_late %}<span class="badge badge-overdue">Late</span>{% endif %}</div>
+                                <a href="{{ url_for('admin.download_submission', submission_id=r.submission.id) }}" class="text-link small-text">Download ({{ format_file_size(r.submission.file_size) }})</a>
+                            {% else %}
+                                <span class="muted">Not submitted</span>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if r.submission %}
+                            <form action="{{ url_for('admin.evaluate_submission', submission_id=r.submission.id) }}" method="post" class="eval-inline-form">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <input type="hidden" name="next_url" value="{{ url_for('admin.assignment_detail', assignment_id=assignment.id) }}">
+                                <select name="evaluation_status">
+                                    {% for st in ['Under Review', 'Evaluated', 'Returned for Revision'] %}
+                                        <option value="{{ st }}" {% if r.submission.evaluation_status == st %}selected{% endif %}>{{ st }}</option>
+                                    {% endfor %}
+                                </select>
+                                <input type="number" name="marks" step="0.5" min="0" max="{{ assignment.max_marks }}" value="{{ r.submission.marks if r.submission.marks is not none else '' }}" placeholder="Marks" class="w-80">
+                                <input type="text" name="feedback" value="{{ r.submission.feedback or '' }}" placeholder="Feedback...">
+                                <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                            </form>
+                            {% else %}—{% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="empty-state">No students allocated yet. Enroll students in {{ assignment.subject_name }} and publish.</p>
+    {% endif %}
+</section>
+{% endblock %}

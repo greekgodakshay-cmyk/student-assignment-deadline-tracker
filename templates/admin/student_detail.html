@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% block title %}{{ student.name }} &mdash; Student Profile{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / <a href="{{ url_for('admin.students') }}">Students</a> / {{ student.name }}</nav>
+        <h1>{{ student.name }} <span class="badge {{ 'badge-status-completed' if student.is_active else 'badge-overdue' }}">{{ 'Active' if student.is_active else 'Disabled' }}</span></h1>
+        <p class="muted">{{ student.usn or 'No USN' }} &middot; {{ student.email }} &middot; {{ student.department or 'No Branch' }} {% if student.semester %}&middot; Semester {{ student.semester }}{% endif %} {% if student.section %}&middot; Section {{ student.section }}{% endif %}</p>
+    </div>
+    <form action="{{ url_for('admin.toggle_student_status', student_id=student.id) }}" method="post" data-confirm="{{ 'Disable' if student.is_active else 'Reactivate' }} this student account?">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="btn {{ 'btn-danger' if student.is_active else 'btn-primary' }} btn-sm">{{ 'Disable Access' if student.is_active else 'Reactivate Account' }}</button>
+    </form>
+</div>
+
+<section class="stats-grid stats-grid-5">
+    <div class="stat-card"><span class="stat-label">Assigned</span><strong class="stat-value tabular-num">{{ summary.total_assigned }}</strong></div>
+    <div class="stat-card stat-completed"><span class="stat-label">Submitted</span><strong class="stat-value tabular-num">{{ summary.submitted }}</strong></div>
+    <div class="stat-card stat-progress"><span class="stat-label">Evaluated</span><strong class="stat-value tabular-num">{{ summary.evaluated }}</strong></div>
+    <div class="stat-card stat-overdue"><span class="stat-label">Overdue</span><strong class="stat-value tabular-num">{{ summary.overdue }}</strong></div>
+    <div class="stat-card stat-total"><span class="stat-label">Completion</span><strong class="stat-value tabular-num">{{ summary.completion_pct }}%</strong></div>
+</section>
+
+<div class="dashboard-split">
+    <section class="card section-card">
+        <div class="section-head"><h2>Subject Enrollments</h2></div>
+        {% if available_subjects %}
+        <form action="{{ url_for('admin.enroll_single_student', student_id=student.id) }}" method="post" class="inline-enroll-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <select name="subject_id" required>
+                <option value="">Select subject to assign...</option>
+                {% for s in available_subjects %}<option value="{{ s.id }}">{{ s.code }} &mdash; {{ s.name }}</option>{% endfor %}
+            </select>
+            <button type="submit" class="btn btn-primary btn-sm">Assign</button>
+        </form>
+        {% endif %}
+        {% if enrollments %}
+            <ul class="compact-list">
+                {% for en in enrollments %}
+                <li class="attention-row">
+                    <div>
+                        <span class="color-dot" style="background:{{ en.color }}"></span><strong>{{ en.name }}</strong> <span class="subject-code-tag">{{ en.code }}</span>
+                        <span class="badge {{ 'badge-status-completed' if en.status == 'Active' else 'badge-status-pending' }}">{{ en.status }}</span>
+                    </div>
+                    {% if en.status == 'Active' %}
+                    <form action="{{ url_for('admin.remove_student_enrollment', student_id=student.id, subject_id=en.subject_id) }}" method="post" data-confirm="Remove active enrollment? Submission history will be preserved.">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn btn-outline btn-sm">Remove</button>
+                    </form>
+                    {% endif %}
+                </li>
+                {% endfor %}
+            </ul>
+        {% else %}
+            <p class="empty-state">Not enrolled in any official subjects yet.</p>
+        {% endif %}
+    </section>
+
+    <section class="card section-card">
+        <div class="section-head"><h2>Send Private Academic Message</h2></div>
+        <form action="{{ url_for('admin.send_student_message', student_id=student.id) }}" method="post" class="stack-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="text" name="subject" placeholder="Subject (e.g., Lab submission reminder)" required maxlength="160">
+            <textarea name="body" rows="3" placeholder="Write a supportive academic message..." required maxlength="2000"></textarea>
+            <button type="submit" class="btn btn-primary btn-sm">Send Message</button>
+        </form>
+        {% if messages %}
+            <hr class="soft-divider">
+            <h3 class="mini-head">Sent History</h3>
+            <ul class="compact-list">
+                {% for m in messages[:4] %}
+                <li><strong>{{ m.subject }}</strong><div class="muted small-text">{{ m.created_at | ist_datetime }}</div></li>
+                {% endfor %}
+            </ul>
+        {% endif %}
+    </section>
+</div>
+
+<section class="card section-card">
+    <div class="section-head"><h2>Assignment &amp; Submission History</h2></div>
+    {% if history %}
+        <div class="table-wrap">
+            <table>
+                <thead><tr><th>Assignment</th><th>Subject</th><th>Deadline</th><th>Progress</th><th>Submission</th><th>Marks</th></tr></thead>
+                <tbody>
+                    {% for h in history %}
+                    <tr class="{{ 'row-overdue' if h.is_overdue else '' }}">
+                        <td><a href="{{ url_for('admin.assignment_detail', assignment_id=h.assignment_id) }}" class="table-title-link">{{ h.title }}</a></td>
+                        <td>{{ h.subject_name }}</td>
+                        <td class="tabular-num small-text">{{ h.deadline_date }} {{ h.deadline_time }}</td>
+                        <td><span class="badge badge-status-in-progress">{{ h.progress_status }}</span></td>
+                        <td>
+                            {% if h.submission %}
+                                v{{ h.submission.version_number }} &middot; {{ h.submission.evaluation_status }}
+                                {% if h.submission.is_late %}<span class="badge badge-overdue">Late</span>{% endif %}
+                                <a href="{{ url_for('admin.download_submission', submission_id=h.submission.id) }}" class="text-link small-text">Download</a>
+                            {% else %}
+                                <span class="muted">Not submitted</span>
+                            {% endif %}
+                        </td>
+                        <td class="tabular-num">
+                            {% if h.submission and h.submission.marks is not none %}{{ h.submission.marks }} / {{ h.max_marks }}{% else %}—{% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="empty-state">No official assignments allocated to this student yet.</p>
+    {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+{% block title %}Mentor Dashboard &mdash; Assignment Tracker{% endblock %}
+
+{% block content %}
+<section class="card dashboard-hero">
+    <div class="dashboard-hero-copy">
+        <span class="role-eyebrow">Mentor / Administrator Portal</span>
+        <h1>Class Command Center</h1>
+        <p class="muted">Manage students, official subjects, assignments, evaluations, and announcements as of <span class="tabular-num">{{ today_iso }}</span> (IST).</p>
+        <div class="page-actions dashboard-hero-actions">
+            <a href="{{ url_for('admin.create_assignment') }}" class="btn btn-primary">+ Create Assignment</a>
+            <a href="{{ url_for('admin.subjects') }}" class="btn btn-outline">+ Add Subject</a>
+            <a href="{{ url_for('admin.submissions', status='awaiting') }}" class="btn btn-outline">Review Submissions</a>
+            <a href="{{ url_for('admin.announcements') }}" class="btn btn-outline">Announce</a>
+        </div>
+    </div>
+    <div class="hero-metric-ring" aria-label="Average completion {{ data.cards.avg_completion }}%">
+        <svg viewBox="0 0 120 120" width="128" height="128" class="progress-ring-svg">
+            <circle cx="60" cy="60" r="50" class="ring-track" />
+            <circle cx="60" cy="60" r="50" class="ring-value" style="stroke-dasharray: 314.16; stroke-dashoffset: {{ (314.16 * (1 - data.cards.avg_completion / 100.0)) | round(2) }};" />
+        </svg>
+        <div class="hero-ring-copy">
+            <strong class="tabular-num" data-count-target="{{ data.cards.avg_completion }}" data-count-suffix="%">{{ data.cards.avg_completion }}%</strong>
+            <span>Avg Completion</span>
+        </div>
+    </div>
+</section>
+
+<section class="stats-grid stats-grid-5" aria-label="Institutional overview counters">
+    <a href="{{ url_for('admin.students') }}" class="stat-card stat-card-link" data-tilt-card>
+        <span class="stat-label-row"><span class="stat-mini-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span><span class="stat-label">Registered Students</span><span class="stat-arrow">&rarr;</span></span>
+        <strong class="stat-value tabular-num" data-count-target="{{ data.cards.total_students }}">{{ data.cards.total_students }}</strong>
+    </a>
+    <a href="{{ url_for('admin.students', status='active') }}" class="stat-card stat-completed stat-card-link" data-tilt-card>
+        <span class="stat-label-row"><span class="stat-mini-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg></span><span class="stat-label">Active Students</span><span class="stat-arrow">&rarr;</span></span>
+        <strong class="stat-value tabular-num" data-count-target="{{ data.cards.active_students }}">{{ data.cards.active_students }}</strong>
+    </a>
+    <a href="{{ url_for('admin.subjects') }}" class="stat-card stat-card-link" data-tilt-card>
+        <span class="stat-label-row"><span class="stat-mini-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span><span class="stat-label">Official Subjects</span><span class="stat-arrow">&rarr;</span></span>
+        <strong class="stat-value tabular-num" data-count-target="{{ data.cards.total_subjects }}">{{ data.cards.total_subjects }}</strong>
+    </a>
+    <a href="{{ url_for('admin.assignments', status='Published') }}" class="stat-card stat-total stat-card-link" data-tilt-card>
+        <span class="stat-label-row"><span class="stat-mini-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></span><span class="stat-label">Published Assignments</span><span class="stat-arrow">&rarr;</span></span>
+        <strong class="stat-value tabular-num" data-count-target="{{ data.cards.total_assignments }}">{{ data.cards.total_assignments }}</strong>
+    </a>
+    <a href="{{ url_for('admin.assignments', deadline='upcoming') }}" class="stat-card stat-progress stat-card-link" data-tilt-card>
+        <span class="stat-label-row"><span class="stat-mini-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></span><span class="stat-label">Upcoming (7d)</span><span class="stat-arrow">&rarr;</span></span>
+        <strong class="stat-value tabular-num" data-count-target="{{ data.cards.upcoming_deadlines }}">{{ data.cards.upcoming_deadlines }}</strong>
+    </a>
+    <a href="{{ url_for('admin.submissions', status='awaiting') }}" class="stat-card stat-progress stat-card-link" data-tilt-card>
+        <span class="stat-label-row"><span class="stat-mini-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg></span><span class="stat-label">Awaiting Evaluation</span><span class="stat-arrow">&rarr;</span></span>
+        <strong class="stat-value tabular-num" data-count-target="{{ data.cards.awaiting_evaluation }}">{{ data.cards.awaiting_evaluation }}</strong>
+    </a>
+    <a href="{{ url_for('admin.submissions') }}" class="stat-card stat-completed stat-card-link" data-tilt-card>
+        <span class="stat-label-row"><span class="stat-mini-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></span><span class="stat-label">Received Submissions</span><span class="stat-arrow">&rarr;</span></span>
+        <strong class="stat-value tabular-num" data-count-target="{{ data.cards.received_submissions }}">{{ data.cards.received_submissions }}</strong>
+    </a>
+    <a href="{{ url_for('admin.students', completion='attention') }}" class="stat-card stat-pending stat-card-link" data-tilt-card>
+        <span class="stat-label-row"><span class="stat-mini-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="7" y1="9" x2="17" y2="9"/><line x1="7" y1="13" x2="13" y2="13"/></svg></span><span class="stat-label">Pending Submissions</span><span class="stat-arrow">&rarr;</span></span>
+        <strong class="stat-value tabular-num" data-count-target="{{ data.cards.pending_submissions }}">{{ data.cards.pending_submissions }}</strong>
+    </a>
+    <a href="{{ url_for('admin.students', sort='overdue') }}" class="stat-card stat-overdue stat-card-link {% if data.cards.overdue_submissions > 0 %}has-overdue{% endif %}" data-tilt-card>
+        <span class="stat-label-row"><span class="stat-mini-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span><span class="stat-label">Overdue Submissions</span><span class="stat-arrow">&rarr;</span></span>
+        <strong class="stat-value tabular-num" data-count-target="{{ data.cards.overdue_submissions }}">{{ data.cards.overdue_submissions }}</strong>
+    </a>
+    <a href="{{ url_for('admin.analytics') }}" class="stat-card stat-total stat-card-link" data-tilt-card>
+        <span class="stat-label-row"><span class="stat-mini-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></span><span class="stat-label">Avg Completion</span><span class="stat-arrow">&rarr;</span></span>
+        <strong class="stat-value tabular-num">{{ data.cards.avg_completion }}%</strong>
+    </a>
+</section>
+
+<div class="dashboard-split">
+    <section class="card section-card reveal-on-scroll">
+        <div class="section-head">
+            <h2>Recent Submission Activity</h2>
+            <a href="{{ url_for('admin.submissions') }}" class="text-link">All submissions &rarr;</a>
+        </div>
+        {% if data.recent_submissions %}
+            <div class="table-wrap">
+                <table>
+                    <thead><tr><th>Student</th><th>Assignment</th><th>Version</th><th>Status</th></tr></thead>
+                    <tbody>
+                        {% for sub in data.recent_submissions %}
+                        <tr>
+                            <td><a href="{{ url_for('admin.student_detail', student_id=sub.student_id) }}" class="table-title-link">{{ sub.student_name }}</a></td>
+                            <td>
+                                <a href="{{ url_for('admin.assignment_detail', assignment_id=sub.assignment_id) }}">{{ sub.assignment_title }}</a>
+                                <div class="muted small-text">{{ sub.submitted_at | ist_datetime }}</div>
+                            </td>
+                            <td class="tabular-num">v{{ sub.version_number }}{% if sub.is_late %} <span class="badge badge-overdue">Late</span>{% endif %}</td>
+                            <td><span class="badge badge-eval-{{ sub.evaluation_status|lower|replace(' ', '-') }}">{{ sub.evaluation_status }}</span></td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="empty-state">No student submissions received yet.</p>
+        {% endif %}
+    </section>
+
+    <section class="card section-card reveal-on-scroll">
+        <div class="section-head">
+            <h2>Students Requiring Attention</h2>
+            <a href="{{ url_for('admin.students', completion='attention') }}" class="text-link">View all &rarr;</a>
+        </div>
+        {% if data.attention_students %}
+            <ul class="compact-list">
+                {% for st in data.attention_students %}
+                <li class="attention-row">
+                    <div>
+                        <a href="{{ url_for('admin.student_detail', student_id=st.id) }}" class="table-title-link">{{ st.name }}</a>
+                        <div class="muted small-text">{{ st.usn or st.email }} &middot; {{ st.completion_pct }}% completed</div>
+                    </div>
+                    <span class="badge badge-overdue tabular-num">{{ st.overdue }} overdue</span>
+                </li>
+                {% endfor %}
+            </ul>
+        {% else %}
+            <p class="empty-state">All enrolled students are currently on track.</p>
+        {% endif %}
+    </section>
+</div>
+
+<div class="dashboard-split">
+    <section class="card section-card reveal-on-scroll">
+        <div class="section-head">
+            <h2>Subject-wise Completion</h2>
+            <a href="{{ url_for('admin.subjects') }}" class="text-link">Manage subjects &rarr;</a>
+        </div>
+        {% if data.subject_overview %}
+            <div class="subject-progress-list">
+                {% for subj in data.subject_overview %}
+                <div class="subject-progress-item">
+                    <div class="subject-progress-head">
+                        <span><span class="color-dot" style="background:{{ subj.color }}"></span><strong>{{ subj.name }}</strong> <span class="subject-code-tag">{{ subj.code }}</span></span>
+                        <span class="tabular-num small-text">{{ subj.completion_pct }}% ({{ subj.submitted }}/{{ subj.total_allocations }})</span>
+                    </div>
+                    <div class="progress-track"><div class="progress-fill" style="width: {{ subj.completion_pct }}%; background: {{ subj.color }};"></div></div>
+                </div>
+                {% endfor %}
+            </div>
+        {% else %}
+            <p class="empty-state">Create an official subject to begin tracking class progress.</p>
+        {% endif %}
+    </section>
+
+    <section class="card section-card reveal-on-scroll">
+        <div class="section-head">
+            <h2>Upcoming Deadlines &amp; Announcements</h2>
+            <a href="{{ url_for('admin.assignments') }}" class="text-link">Assignments &rarr;</a>
+        </div>
+        {% if data.upcoming_deadlines %}
+            <ul class="compact-list">
+                {% for a in data.upcoming_deadlines %}
+                <li class="attention-row">
+                    <div>
+                        <a href="{{ url_for('admin.assignment_detail', assignment_id=a.id) }}" class="table-title-link">{{ a.title }}</a>
+                        <div class="muted small-text">{{ a.subject_name }} &middot; Due {{ a.deadline_date }} {{ a.deadline_time }} IST</div>
+                    </div>
+                    <span class="count-pill tabular-num">{{ a.submitted_count }}/{{ a.recipient_count }}</span>
+                </li>
+                {% endfor %}
+            </ul>
+        {% else %}
+            <p class="empty-state">No official assignment deadlines in the next 7 days.</p>
+        {% endif %}
+        {% if data.recent_announcements %}
+            <hr class="soft-divider">
+            <h3 class="mini-head">Recent Announcements</h3>
+            <ul class="compact-list">
+                {% for ann in data.recent_announcements %}
+                <li><strong>{{ ann.title }}</strong> <span class="muted small-text">&middot; {{ ann.priority }}</span></li>
+                {% endfor %}
+            </ul>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

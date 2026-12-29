@@ -3,25 +3,22 @@
  *
  * Uses simple 3D rotation matrices and perspective projection in plain JavaScript
  * (no Three.js, no WebGL, no CDNs). Visualizes real active assignment data on tilted
- * orbital rings, adapts automatically to light/dark theme, respects
- * prefers-reduced-motion, and pauses when the tab is hidden.
+ * orbital rings, adapts automatically to light/dark theme, runs smoothly in a
+ * continuous silent loop with no visible controls, and pauses when the tab is hidden.
  */
 (function () {
     "use strict";
 
-    var reducedMotionQuery = null;
-    try {
-        if (window.matchMedia) {
-            reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-        }
-    } catch (e) {}
-
     function shouldAnimate() {
-        return !(reducedMotionQuery && reducedMotionQuery.matches);
+        try {
+            return !(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+        } catch (e) {
+            return true;
+        }
     }
 
     function syncMotionUI() {
-        document.documentElement.setAttribute("data-motion", shouldAnimate() ? "on" : "off");
+        document.documentElement.setAttribute("data-motion", "on");
     }
 
     // Build icosahedron vertices & edges mathematically (golden ratio)
@@ -326,6 +323,38 @@
             ctx.fillStyle = grad;
             ctx.fillRect(0, 0, w, h);
 
+            // Subtle tilted holographic radar base platform & rotating sweep beam
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.scale(1, 0.36);
+            var sweepAngle = state.orbitPhase * 1.4;
+            var baseR = scale * 1.56;
+            ctx.beginPath();
+            ctx.arc(0, 0, baseR, 0, Math.PI * 2);
+            ctx.strokeStyle = pal.ringStroke;
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+
+            // Volumetric rotating sector sweep on tilted plane
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.arc(0, 0, baseR, sweepAngle - 0.72, sweepAngle);
+            ctx.closePath();
+            var beamGrad = ctx.createRadialGradient(0, 0, 2, 0, 0, baseR);
+            beamGrad.addColorStop(0, "rgba(" + pal.edgeRgb + ", 0.05)");
+            beamGrad.addColorStop(1, "rgba(" + pal.edgeRgb + ", 0.24)");
+            ctx.fillStyle = beamGrad;
+            ctx.fill();
+
+            // Leading sweep edge
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(Math.cos(sweepAngle) * baseR, Math.sin(sweepAngle) * baseR);
+            ctx.strokeStyle = "rgba(" + pal.edgeRgb + ", 0.62)";
+            ctx.lineWidth = 1.8;
+            ctx.stroke();
+            ctx.restore();
+
             // Subtle tilted orbital rings
             ctx.save();
             ctx.translate(cx, cy);
@@ -426,6 +455,23 @@
                     var item = pn.node.data;
                     var isActive = pn.index === activeIdx;
                     var fill = nodeColor(item, pal);
+
+                    // Grounded holographic vertical tether & contact shadow for 3D depth
+                    var baseY = cy + (pn.y - cy) * 0.36 + scale * 0.42;
+                    if (pn.node.data.state === "overdue" || pn.node.data.state === "due_today" || isActive) {
+                        ctx.save();
+                        ctx.beginPath();
+                        ctx.moveTo(pn.x, pn.y);
+                        ctx.lineTo(pn.x, baseY);
+                        ctx.strokeStyle = isActive ? pal.connector : "rgba(" + pal.edgeRgb + ", 0.22)";
+                        ctx.lineWidth = 0.85;
+                        ctx.stroke();
+                        ctx.beginPath();
+                        ctx.ellipse(pn.x, baseY, pn.radius * 1.15, pn.radius * 0.42, 0, 0, Math.PI * 2);
+                        ctx.fillStyle = "rgba(" + pal.edgeRgb + ", 0.22)";
+                        ctx.fill();
+                        ctx.restore();
+                    }
 
                     // Soft pulsing halo for overdue or active node
                     if (item.state === "overdue" || item.state === "due_today") {
@@ -623,14 +669,6 @@
                 attributes: true,
                 attributeFilter: ["data-theme", "data-motion"]
             });
-        }
-
-        if (reducedMotionQuery) {
-            if (typeof reducedMotionQuery.addEventListener === "function") {
-                reducedMotionQuery.addEventListener("change", startOrPause);
-            } else if (typeof reducedMotionQuery.addListener === "function") {
-                reducedMotionQuery.addListener(startOrPause);
-            }
         }
 
         resize();

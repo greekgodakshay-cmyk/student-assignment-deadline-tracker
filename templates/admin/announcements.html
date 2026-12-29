@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Announcements &mdash; Mentor Portal{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / Announcements</nav>
+        <h1>Announcements</h1>
+        <p class="muted">Broadcast targeted academic notices with automatic student notifications.</p>
+    </div>
+</div>
+
+<section class="card section-card">
+    <h2>Publish Announcement</h2>
+    <form method="post" class="stack-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="form-grid-2">
+            <div class="form-group"><label>Title *</label><input type="text" name="title" required maxlength="160" placeholder="e.g., Internal Assessment Schedule Updated"></div>
+            <div class="form-group"><label>Priority</label>
+                <select name="priority"><option value="Normal">Normal</option><option value="Important">Important</option><option value="Urgent">Urgent</option></select>
+            </div>
+        </div>
+        <div class="form-group"><label>Message *</label><textarea name="body" rows="3" required maxlength="3000" placeholder="Write clear details for students..."></textarea></div>
+        <div class="form-grid-3">
+            <div class="form-group"><label>Audience</label>
+                <select name="target_mode">
+                    <option value="all">All Active Students</option>
+                    <option value="department">Specific Department</option>
+                    <option value="semester">Specific Semester</option>
+                    <option value="section">Specific Section</option>
+                    <option value="selected">Selected Students</option>
+                </select>
+            </div>
+            <div class="form-group"><label>Department (optional)</label><input type="text" name="target_department" placeholder="e.g., CSE"></div>
+            <div class="form-group"><label>Semester / Section</label>
+                <div class="form-grid-2">
+                    <input type="number" name="target_semester" min="1" max="12" placeholder="Sem">
+                    <input type="text" name="target_section" placeholder="Sec">
+                </div>
+            </div>
+        </div>
+        <label class="check-row"><input type="checkbox" name="is_pinned" value="1"> Pin to top of student announcements</label>
+        <button type="submit" class="btn btn-primary">Publish Announcement</button>
+    </form>
+</section>
+
+<section class="card section-card">
+    <h2>Published Announcements</h2>
+    {% if announcements %}
+        <div class="announcement-list">
+            {% for a in announcements %}
+            <article class="announcement-item {% if a.is_pinned %}is-pinned{% endif %}">
+                <div class="section-head">
+                    <div>
+                        {% if a.is_pinned %}<span class="badge badge-priority-medium">Pinned</span>{% endif %}
+                        <span class="badge badge-priority-{{ 'high' if a.priority == 'Urgent' else ('medium' if a.priority == 'Important' else 'low') }}">{{ a.priority }}</span>
+                        <span class="badge badge-status-completed">{{ a.status }}</span>
+                        <h3>{{ a.title }}</h3>
+                    </div>
+                    <div class="page-actions">
+                        <form action="{{ url_for('admin.toggle_pin_announcement', ann_id=a.id) }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="btn btn-outline btn-sm">{{ 'Unpin' if a.is_pinned else 'Pin' }}</button></form>
+                        {% if a.status != 'Archived' %}
+                        <form action="{{ url_for('admin.archive_announcement', ann_id=a.id) }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="btn btn-outline btn-sm">Archive</button></form>
+                        {% endif %}
+                    </div>
+                </div>
+                <p>{{ a.body }}</p>
+                <p class="muted small-text">{{ a.created_at | ist_datetime }} &middot; Read by {{ a.read_count }} / {{ a.recipient_count }} recipient(s)</p>
+            </article>
+            {% endfor %}
+        </div>
+    {% else %}
+        <p class="empty-state">No announcements published yet.</p>
+    {% endif %}
+</section>
+{% endblock %}

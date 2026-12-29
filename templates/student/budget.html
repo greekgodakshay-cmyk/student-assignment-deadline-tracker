@@ -1,0 +1,155 @@
+{% extends "base.html" %}
+{% block title %}Personal Budget &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('dashboard') }}">Dashboard</a> / Personal Budget</nav>
+        <h1>Personal Budget &amp; Expenses</h1>
+        <p class="muted">Private to your student account only &mdash; invisible to mentors and excluded from academic analytics. Stored in exact integer paise (INR ₹).</p>
+    </div>
+    <div class="page-actions">
+        <a href="{{ url_for('budget.index', month=summary.prev_month) }}" class="btn btn-outline btn-sm">&larr; Prev</a>
+        <span class="count-pill tabular-num">{{ summary.month_label }}</span>
+        <a href="{{ url_for('budget.index', month=summary.next_month) }}" class="btn btn-outline btn-sm">Next &rarr;</a>
+        <a href="{{ url_for('budget.export_csv', month=summary.year_month) }}" class="btn btn-outline btn-sm">Export CSV</a>
+    </div>
+</div>
+
+{% if summary.is_overspent %}
+<div class="flash flash-error" role="alert">Overspending alert: You have spent {{ summary.total_expense_label }} against your {{ summary.monthly_budget_label }} monthly budget ({{ summary.utilization_pct }}%).</div>
+{% endif %}
+
+<section class="stats-grid stats-grid-5">
+    <div class="stat-card"><span class="stat-label">Monthly Budget</span><strong class="stat-value tabular-num">{{ summary.monthly_budget_label }}</strong></div>
+    <div class="stat-card stat-completed"><span class="stat-label">Total Income</span><strong class="stat-value tabular-num">{{ summary.total_income_label }}</strong></div>
+    <div class="stat-card stat-overdue"><span class="stat-label">Total Expenses</span><strong class="stat-value tabular-num">{{ summary.total_expense_label }}</strong></div>
+    <div class="stat-card stat-total"><span class="stat-label">Net Balance</span><strong class="stat-value tabular-num">{{ summary.net_balance_label }}</strong></div>
+    <div class="stat-card {{ 'stat-overdue' if summary.remaining_budget_paise < 0 else 'stat-progress' }}"><span class="stat-label">Remaining Budget</span><strong class="stat-value tabular-num">{{ summary.remaining_budget_label }}</strong></div>
+</section>
+
+<div class="dashboard-split">
+    <section class="card section-card budget-ring-card">
+        <div class="budget-ring-layout">
+            <div class="hero-metric-ring">
+                <svg viewBox="0 0 120 120" width="120" height="120" class="progress-ring-svg">
+                    <circle cx="60" cy="60" r="50" class="ring-track" />
+                    <circle cx="60" cy="60" r="50" class="ring-value {{ 'ring-danger' if summary.is_overspent else '' }}" style="stroke-dasharray: 314.16; stroke-dashoffset: {{ (314.16 * (1 - summary.utilization_bar_pct / 100.0)) | round(2) }};" />
+                </svg>
+                <div class="hero-ring-copy">
+                    <strong class="tabular-num">{{ summary.utilization_pct }}%</strong>
+                    <span>Used</span>
+                </div>
+            </div>
+            <div class="budget-insights">
+                <h2>Monthly Insights</h2>
+                <p><strong>Daily Allowance Left:</strong> <span class="tabular-num">{{ summary.daily_allowance_label }}</span> ({{ summary.remaining_days }} days left)</p>
+                <p><strong>Avg Daily Spending:</strong> <span class="tabular-num">{{ summary.avg_daily_spend_label }}</span></p>
+                <p><strong>Highest Category:</strong> {{ (summary.highest_category.category + ' (' + summary.highest_category.label + ')') if summary.highest_category else 'None yet' }}</p>
+                <form action="{{ url_for('budget.set_budget') }}" method="post" class="inline-enroll-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="year_month" value="{{ summary.year_month }}">
+                    <input type="number" name="budget_amount" step="0.01" min="0" value="{{ summary.monthly_budget_input }}" placeholder="Set budget ₹" required>
+                    <button type="submit" class="btn btn-primary btn-sm">Update Budget</button>
+                </form>
+            </div>
+        </div>
+    </section>
+
+    <section class="card section-card">
+        <h2>{{ 'Edit Transaction' if edit_tx else 'Add Income / Expense' }}</h2>
+        <form action="{{ url_for('budget.edit_transaction', tx_id=edit_tx.id) if edit_tx else url_for('budget.add_transaction') }}" method="post" class="stack-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="form-grid-3">
+                <select name="tx_type" data-budget-type>
+                    <option value="expense" {% if not edit_tx or edit_tx.tx_type == 'expense' %}selected{% endif %}>Expense</option>
+                    <option value="income" {% if edit_tx and edit_tx.tx_type == 'income' %}selected{% endif %}>Income</option>
+                </select>
+                <select name="category" data-budget-category>
+                    <optgroup label="Expenses">
+                        {% for c in expense_categories %}<option value="{{ c }}" {% if edit_tx and edit_tx.category == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
+                    </optgroup>
+                    <optgroup label="Income">
+                        {% for c in income_categories %}<option value="{{ c }}" {% if edit_tx and edit_tx.category == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
+                    </optgroup>
+                </select>
+                <input type="number" name="amount" step="0.01" min="0.01" value="{{ edit_tx.amount_input if edit_tx else '' }}" placeholder="Amount (₹)" required>
+            </div>
+            <div class="form-grid-2">
+                <input type="date" name="tx_date" value="{{ edit_tx.tx_date if edit_tx else today_iso }}" required>
+                <input type="text" name="note" maxlength="240" value="{{ edit_tx.note or '' if edit_tx else '' }}" placeholder="Short note (optional)">
+            </div>
+            <div class="page-actions">
+                <button type="submit" class="btn btn-primary btn-sm">{{ 'Save Changes' if edit_tx else 'Record Transaction' }}</button>
+                {% if edit_tx %}<a href="{{ url_for('budget.index', month=summary.year_month) }}" class="btn btn-outline btn-sm">Cancel</a>{% endif %}
+            </div>
+        </form>
+    </section>
+</div>
+
+{% if summary.category_breakdown %}
+<section class="card section-card">
+    <h2>Category-wise Spending</h2>
+    <div class="subject-progress-list">
+        {% for cat in summary.category_breakdown %}
+        <div class="subject-progress-item">
+            <div class="subject-progress-head">
+                <strong>{{ cat.category }}</strong>
+                <span class="tabular-num small-text">{{ cat.label }} ({{ cat.pct }}%)</span>
+            </div>
+            <div class="progress-track"><div class="progress-fill" style="width: {{ cat.pct }}%;"></div></div>
+        </div>
+        {% endfor %}
+    </div>
+</section>
+{% endif %}
+
+<section class="card section-card">
+    <div class="section-head">
+        <h2>Transaction History</h2>
+        <form method="get" action="{{ url_for('budget.index') }}" class="filter-bar">
+            <input type="hidden" name="month" value="{{ summary.year_month }}">
+            <input type="search" name="q" value="{{ filters.q }}" placeholder="Search note/category...">
+            <select name="type">
+                <option value="">All Types</option>
+                <option value="expense" {% if filters.type == 'expense' %}selected{% endif %}>Expense</option>
+                <option value="income" {% if filters.type == 'income' %}selected{% endif %}>Income</option>
+            </select>
+            <select name="category">
+                <option value="">All Categories</option>
+                {% for c in all_categories %}<option value="{{ c }}" {% if filters.category == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
+            </select>
+            <input type="date" name="date" value="{{ filters.date }}">
+            <button type="submit" class="btn btn-outline btn-sm">Filter</button>
+        </form>
+    </div>
+
+    {% if summary.transactions %}
+        <div class="table-wrap">
+            <table>
+                <thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Note</th><th>Amount</th><th>Actions</th></tr></thead>
+                <tbody>
+                    {% for t in summary.transactions %}
+                    <tr>
+                        <td class="tabular-num small-text">{{ t.tx_date }}</td>
+                        <td><span class="badge {{ 'badge-status-completed' if t.tx_type == 'income' else 'badge-overdue' }}">{{ t.tx_type|capitalize }}</span></td>
+                        <td>{{ t.category }}</td>
+                        <td class="muted small-text">{{ t.note or '—' }}</td>
+                        <td class="tabular-num"><strong>{{ '+' if t.tx_type == 'income' else '-' }}{{ t.amount_label }}</strong></td>
+                        <td class="page-actions">
+                            <a href="{{ url_for('budget.index', month=summary.year_month, edit=t.id) }}" class="btn btn-outline btn-sm">Edit</a>
+                            <form action="{{ url_for('budget.delete_transaction', tx_id=t.id) }}" method="post" data-confirm="Delete this transaction?">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                            </form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="empty-state">No transactions recorded for {{ summary.month_label }}.</p>
+    {% endif %}
+</section>
+{% endblock %}

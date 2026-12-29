@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block title %}{{ assignment.title }} &mdash; Official Assignment{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('dashboard') }}">Dashboard</a> / <a href="{{ url_for('student_v2.my_assignments') }}">My Assignments</a> / {{ assignment.title }}</nav>
+        <h1>{{ assignment.title }}</h1>
+        <p class="muted">{{ assignment.subject_name }} ({{ assignment.subject_code }}) &middot; Deadline: <strong>{{ assignment.deadline_date }} {{ assignment.deadline_time }} IST</strong> &middot; <span class="{{ 'overdue-text' if is_overdue else '' }}">{{ countdown }}</span> &middot; Max Marks: {{ assignment.max_marks }}</p>
+    </div>
+    <span class="badge badge-priority-{{ assignment.priority|lower }}">{{ assignment.priority }} Priority</span>
+</div>
+
+<div class="dashboard-split">
+    <section class="card section-card">
+        <h2>Instructions &amp; Materials</h2>
+        <p>{{ assignment.description or 'Review the instructions carefully before submitting.' }}</p>
+        {% if assignment.instructions %}<div class="instruction-box">{{ assignment.instructions }}</div>{% endif %}
+        {% if assignment.reference_material %}<p class="muted small-text"><strong>Reference:</strong> {{ assignment.reference_material }}</p>{% endif %}
+        {% if assignment.attachment_stored_name %}
+            <a href="{{ url_for('student_v2.download_material', assignment_id=assignment.id) }}" class="btn btn-outline btn-sm">Download Mentor Material: {{ assignment.attachment_original_name }}</a>
+        {% endif %}
+
+        {% if not latest %}
+        <hr class="soft-divider">
+        <form action="{{ url_for('student_v2.update_progress', assignment_id=assignment.id) }}" method="post" class="inline-enroll-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <label for="prog-sel" class="muted small-text">Personal Progress:</label>
+            <select id="prog-sel" name="progress_status">
+                <option value="Assigned" {% if assignment.progress_status == 'Assigned' %}selected{% endif %}>Assigned (Not Started)</option>
+                <option value="In Progress" {% if assignment.progress_status == 'In Progress' %}selected{% endif %}>In Progress</option>
+            </select>
+            <button type="submit" class="btn btn-outline btn-sm">Save Progress</button>
+        </form>
+        {% endif %}
+    </section>
+
+    <section class="card section-card">
+        <h2>{{ 'Resubmit Document' if latest else 'Upload & Submit Assignment' }}</h2>
+        {% if can_upload %}
+        <form action="{{ url_for('student_v2.submit_document', assignment_id=assignment.id) }}" method="post" enctype="multipart/form-data" class="stack-form" data-prevent-double-submit>
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="upload-dropzone" data-dropzone>
+                <div class="doc-stack-icon" aria-hidden="true">
+                    <span class="doc-sheet sheet-back"></span>
+                    <span class="doc-sheet sheet-front"></span>
+                </div>
+                <p><strong>Drag &amp; drop your document here</strong></p>
+                <p class="muted small-text">Allowed: PDF, DOCX, TXT, PPTX, XLSX &middot; Max {{ max_upload_mb }} MB &middot; Macros rejected</p>
+                <label class="btn btn-outline btn-sm">
+                    Browse Files
+                    <input type="file" name="document" required accept=".pdf,.docx,.txt,.pptx,.xlsx" class="sr-only" data-file-input>
+                </label>
+                <div class="selected-file-preview" data-file-preview hidden>
+                    <span data-file-name></span>
+                    <span class="muted small-text" data-file-meta></span>
+                    <button type="button" class="btn btn-outline btn-sm" data-file-clear>Remove</button>
+                </div>
+            </div>
+            <div class="form-group">
+                <label for="remarks">Remarks (optional)</label>
+                <textarea id="remarks" name="student_remarks" rows="2" maxlength="1000" placeholder="Add a short note for your mentor..."></textarea>
+            </div>
+            {% if past_dl and assignment.allow_late %}
+                <p class="overdue-text small-text">Note: The deadline has passed. Your upload will be stamped <strong>Submitted Late</strong> using server IST time.</p>
+            {% endif %}
+            <button type="submit" class="btn btn-primary btn-block">Submit Assignment</button>
+        </form>
+        {% else %}
+            <p class="empty-state overdue-text">{{ upload_block_reason }}</p>
+        {% endif %}
+    </section>
+</div>
+
+{% if latest and (latest.evaluation_status == 'Evaluated' or latest.feedback) %}
+<section class="card section-card feedback-highlight">
+    <div class="section-head">
+        <h2>Mentor Evaluation &amp; Feedback</h2>
+        <span class="badge badge-eval-{{ latest.evaluation_status|lower|replace(' ', '-') }}">{{ latest.evaluation_status }}</span>
+    </div>
+    {% if latest.marks is not none %}
+        <div class="marks-banner tabular-num">Marks Awarded: <strong>{{ latest.marks }}</strong> / {{ assignment.max_marks }}</div>
+    {% endif %}
+    <p>{{ latest.feedback or 'No written feedback provided yet.' }}</p>
+    {% if latest.evaluated_at %}<p class="muted small-text">Evaluated on {{ format_ist_display(latest.evaluated_at) }}</p>{% endif %}
+</section>
+{% endif %}
+
+<section class="card section-card">
+    <h2>Submission History &amp; Receipts</h2>
+    {% if submissions %}
+        <div class="table-wrap">
+            <table>
+                <thead><tr><th>Version</th><th>File</th><th>Submitted (IST)</th><th>Status</th><th>Marks</th><th>Download</th></tr></thead>
+                <tbody>
+                    {% for sub in submissions %}
+                    <tr>
+                        <td class="tabular-num"><strong>v{{ sub.version_number }}</strong></td>
+                        <td>{{ sub.original_filename }} <span class="muted small-text">({{ format_file_size(sub.file_size) }} &middot; {{ sub.file_type }})</span></td>
+                        <td class="tabular-num small-text">{{ format_ist_display(sub.submitted_at) }} {% if sub.is_late %}<span class="badge badge-overdue">Late</span>{% endif %}</td>
+                        <td><span class="badge badge-eval-{{ sub.evaluation_status|lower|replace(' ', '-') }}">{{ sub.evaluation_status }}</span></td>
+                        <td class="tabular-num">{{ (sub.marks|string + ' / ' + assignment.max_marks|string) if sub.marks is not none else '—' }}</td>
+                        <td><a href="{{ url_for('student_v2.download_own_submission', submission_id=sub.id) }}" class="btn btn-outline btn-sm">Download</a></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="empty-state">No submissions uploaded yet.</p>
+    {% endif %}
+</section>
+{% endblock %}

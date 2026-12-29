@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Official Assignments &mdash; Mentor Portal{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / Assignments</nav>
+        <h1>Official Assignments</h1>
+        <p class="muted">Create drafts, publish coursework to enrolled students, extend deadlines, and export submission reports.</p>
+    </div>
+    <a href="{{ url_for('admin.create_assignment') }}" class="btn btn-primary">+ Create Assignment</a>
+</div>
+
+<section class="card section-card">
+    <form method="get" action="{{ url_for('admin.assignments') }}" class="filter-bar">
+        <select name="status">
+            <option value="All" {% if filters.status == 'All' %}selected{% endif %}>All Statuses</option>
+            <option value="Published" {% if filters.status == 'Published' %}selected{% endif %}>Published</option>
+            <option value="Draft" {% if filters.status == 'Draft' %}selected{% endif %}>Draft</option>
+            <option value="Archived" {% if filters.status == 'Archived' %}selected{% endif %}>Archived</option>
+        </select>
+        <select name="subject_id">
+            <option value="">All Subjects</option>
+            {% for s in subjects %}<option value="{{ s.id }}" {% if filters.subject_id == s.id|string %}selected{% endif %}>{{ s.code }} &mdash; {{ s.name }}</option>{% endfor %}
+        </select>
+        <button type="submit" class="btn btn-primary btn-sm">Filter</button>
+    </form>
+</section>
+
+<section class="card section-card">
+    {% if assignments %}
+        <div class="table-wrap">
+            <table>
+                <thead><tr><th>Title</th><th>Subject</th><th>Deadline (IST)</th><th>Marks</th><th>Submissions</th><th>Status</th><th>Actions</th></tr></thead>
+                <tbody>
+                    {% for a in assignments %}
+                    <tr>
+                        <td><a href="{{ url_for('admin.assignment_detail', assignment_id=a.id) }}" class="table-title-link">{{ a.title }}</a></td>
+                        <td><span class="color-dot" style="background:{{ a.subject_color }}"></span>{{ a.subject_name }} <span class="subject-code-tag">{{ a.subject_code }}</span></td>
+                        <td class="tabular-num small-text">{{ a.deadline_date }} {{ a.deadline_time }}</td>
+                        <td class="tabular-num">{{ a.max_marks }}</td>
+                        <td class="tabular-num">{{ a.submitted_count }} / {{ a.recipient_count }}{% if a.pending_eval_count > 0 %} <span class="badge badge-status-in-progress">{{ a.pending_eval_count }} to review</span>{% endif %}</td>
+                        <td><span class="badge {{ 'badge-status-completed' if a.status == 'Published' else 'badge-status-pending' }}">{{ a.status }}</span></td>
+                        <td><a href="{{ url_for('admin.assignment_detail', assignment_id=a.id) }}" class="btn btn-outline btn-sm">Open</a></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="empty-state">No official assignments found. Click &ldquo;+ Create Assignment&rdquo; to publish one.</p>
+    {% endif %}
+</section>
+{% endblock %}

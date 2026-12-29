@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}Official Subjects &mdash; Mentor Portal{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / Subjects</nav>
+        <h1>Institutional Subjects</h1>
+        <p class="muted">Create official subjects and enroll students by class, semester, section, or individually.</p>
+    </div>
+    <div class="page-actions">
+        <a href="{{ url_for('admin.subjects', status='Active') }}" class="btn {{ 'btn-primary' if status_filter == 'Active' else 'btn-outline' }} btn-sm">Active</a>
+        <a href="{{ url_for('admin.subjects', status='Archived') }}" class="btn {{ 'btn-primary' if status_filter == 'Archived' else 'btn-outline' }} btn-sm">Archived</a>
+        <a href="{{ url_for('admin.subjects', status='All') }}" class="btn {{ 'btn-primary' if status_filter == 'All' else 'btn-outline' }} btn-sm">All</a>
+    </div>
+</div>
+
+<section class="card section-card">
+    <h2>{{ 'Edit Subject: ' + edit_subject.name if edit_subject else 'Create Official Subject' }}</h2>
+    <form action="{{ url_for('admin.edit_subject', subject_id=edit_subject.id) if edit_subject else url_for('admin.create_subject') }}" method="post" class="stack-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="form-grid-3">
+            <div class="form-group"><label>Subject Name *</label><input type="text" name="name" value="{{ edit_subject.name if edit_subject else '' }}" required placeholder="e.g., Software Engineering"></div>
+            <div class="form-group"><label>Subject Code *</label><input type="text" name="code" value="{{ edit_subject.code if edit_subject else '' }}" required placeholder="e.g., BCS501"></div>
+            <div class="form-group"><label>Academic Year</label><input type="text" name="academic_year" value="{{ edit_subject.academic_year or '' if edit_subject else '' }}" placeholder="e.g., 2026-27"></div>
+        </div>
+        <div class="form-grid-3">
+            <div class="form-group"><label>Department</label><input type="text" name="department" value="{{ edit_subject.department or '' if edit_subject else '' }}" placeholder="e.g., CSE"></div>
+            <div class="form-group"><label>Semester</label><input type="number" name="semester" min="1" max="12" value="{{ edit_subject.semester or '' if edit_subject else '' }}" placeholder="e.g., 5"></div>
+            <div class="form-group"><label>Section</label><input type="text" name="section" value="{{ edit_subject.section or '' if edit_subject else '' }}" placeholder="e.g., A"></div>
+        </div>
+        <div class="form-grid-3">
+            <div class="form-group"><label>Accent Color</label>
+                <select name="color">{% for c in colors %}<option value="{{ c }}" {% if edit_subject and edit_subject.color == c %}selected{% endif %}>{{ c }}</option>{% endfor %}</select>
+            </div>
+            <div class="form-group"><label>Icon Tag</label>
+                <select name="icon">{% for ic in icons %}<option value="{{ ic }}" {% if edit_subject and edit_subject.icon == ic %}selected{% endif %}>{{ ic|capitalize }}</option>{% endfor %}</select>
+            </div>
+            <div class="form-group"><label>Description</label><input type="text" name="description" value="{{ edit_subject.description or '' if edit_subject else '' }}" placeholder="Short course overview"></div>
+        </div>
+        <div class="page-actions">
+            <button type="submit" class="btn btn-primary">{{ 'Save Changes' if edit_subject else 'Create Subject' }}</button>
+            {% if edit_subject %}<a href="{{ url_for('admin.subjects') }}" class="btn btn-outline">Cancel</a>{% endif %}
+        </div>
+    </form>
+</section>
+
+<section class="subject-card-grid">
+    {% for subj in subjects %}
+    <article class="card subject-card-3d" style="border-top: 3px solid {{ subj.color }};" data-tilt-card>
+        <div class="section-head">
+            <div>
+                <span class="subject-code-tag">{{ subj.code }}</span>
+                <h3>{{ subj.name }}</h3>
+            </div>
+            <span class="badge {{ 'badge-status-completed' if subj.status == 'Active' else 'badge-status-pending' }}">{{ subj.status }}</span>
+        </div>
+        <p class="muted small-text">{{ subj.description or 'Official institutional course.' }}</p>
+        <div class="meta-chips">
+            {% if subj.department %}<span>{{ subj.department }}</span>{% endif %}
+            {% if subj.semester %}<span>Sem {{ subj.semester }}</span>{% endif %}
+            {% if subj.section %}<span>Sec {{ subj.section }}</span>{% endif %}
+            <span class="tabular-num">{{ subj.enrolled_count }} enrolled</span>
+            <span class="tabular-num">{{ subj.assignment_count }} assignments</span>
+        </div>
+
+        <details class="enroll-details">
+            <summary class="btn btn-outline btn-sm">Enroll Students</summary>
+            <form action="{{ url_for('admin.enroll_subject', subject_id=subj.id) }}" method="post" class="stack-form enroll-box">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <select name="target_mode" data-target-mode-select>
+                    <option value="all">All Active Students</option>
+                    <option value="department">By Department</option>
+                    <option value="semester">By Semester</option>
+                    <option value="section">By Section</option>
+                    <option value="selected">Selected Students</option>
+                </select>
+                <input type="text" name="target_department" placeholder="Department (e.g., CSE)">
+                <input type="number" name="target_semester" min="1" max="12" placeholder="Semester (1-12)">
+                <input type="text" name="target_section" placeholder="Section (e.g., A)">
+                <div class="checkbox-scroll">
+                    {% for st in students_list %}
+                    <label class="check-row"><input type="checkbox" name="student_ids" value="{{ st.id }}"> {{ st.name }} <span class="muted small-text">{{ st.usn or '' }}</span></label>
+                    {% endfor %}
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm">Confirm Enrollment</button>
+            </form>
+        </details>
+
+        <div class="page-actions" style="margin-top: 10px;">
+            <a href="{{ url_for('admin.subjects', edit=subj.id) }}" class="btn btn-outline btn-sm">Edit</a>
+            <form action="{{ url_for('admin.toggle_archive_subject', subject_id=subj.id) }}" method="post">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="btn btn-outline btn-sm">{{ 'Archive' if subj.status == 'Active' else 'Restore' }}</button>
+            </form>
+        </div>
+    </article>
+    {% else %}
+        <section class="card section-card"><p class="empty-state">No official subjects yet. Create your first subject above.</p></section>
+    {% endfor %}
+</section>
+{% endblock %}

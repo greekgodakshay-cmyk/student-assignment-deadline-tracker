@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Legacy Personal Records &mdash; Mentor Portal{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / Legacy Records</nav>
+        <h1>Preserved V1.0 Personal Records</h1>
+        <p class="muted">Your pre-upgrade subjects and assignments are preserved privately here. Nothing is auto-published to students until you explicitly convert and publish it.</p>
+    </div>
+</div>
+
+<div class="dashboard-split">
+    <section class="card section-card">
+        <h2>Personal Subjects ({{ subjects|length }})</h2>
+        {% if subjects %}
+            <ul class="compact-list">
+                {% for s in subjects %}
+                <li class="attention-row">
+                    <div><strong>{{ s.subject_name }}</strong> <span class="subject-code-tag">{{ s.subject_code or '—' }}</span></div>
+                    <form action="{{ url_for('admin.convert_legacy_subject', subject_id=s.id) }}" method="post">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn btn-outline btn-sm">Convert to Official</button>
+                    </form>
+                </li>
+                {% endfor %}
+            </ul>
+        {% else %}
+            <p class="empty-state">No legacy subjects found.</p>
+        {% endif %}
+    </section>
+
+    <section class="card section-card">
+        <h2>Personal Assignments ({{ assignments|length }})</h2>
+        {% if assignments and official_subjects %}
+            <ul class="compact-list">
+                {% for a in assignments %}
+                <li class="stack-form">
+                    <div><strong>{{ a.title }}</strong> <span class="muted small-text">&middot; {{ a.subject_name }} &middot; Due {{ a.due_date }}</span></div>
+                    <form action="{{ url_for('admin.convert_legacy_assignment', assignment_id=a.id) }}" method="post" class="inline-enroll-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <select name="target_subject_id" required>
+                            {% for os in official_subjects %}<option value="{{ os.id }}">{{ os.code }} &mdash; {{ os.name }}</option>{% endfor %}
+                        </select>
+                        <button type="submit" class="btn btn-outline btn-sm">Copy as Draft</button>
+                    </form>
+                </li>
+                {% endfor %}
+            </ul>
+        {% elif assignments %}
+            <p class="empty-state">Convert or create an official subject first to copy legacy assignments as drafts.</p>
+        {% else %}
+            <p class="empty-state">No legacy assignments found.</p>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

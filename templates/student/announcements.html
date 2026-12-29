@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Announcements &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('dashboard') }}">Dashboard</a> / Announcements</nav>
+        <h1>Announcements &amp; Mentor Messages</h1>
+        <p class="muted">Official class notices and private academic feedback from your mentor.</p>
+    </div>
+</div>
+
+<div class="dashboard-split">
+    <section class="card section-card">
+        <h2>Official Announcements</h2>
+        {% if announcements %}
+            <div class="announcement-list">
+                {% for a in announcements %}
+                <article class="announcement-item {% if a.is_pinned %}is-pinned{% endif %}">
+                    <div class="meta-chips">
+                        {% if a.is_pinned %}<span class="badge badge-priority-medium">Pinned</span>{% endif %}
+                        <span class="badge badge-priority-{{ 'high' if a.priority == 'Urgent' else ('medium' if a.priority == 'Important' else 'low') }}">{{ a.priority }}</span>
+                        <span class="muted small-text">{{ a.created_at | ist_datetime }}</span>
+                    </div>
+                    <h3>{{ a.title }}</h3>
+                    <p>{{ a.body }}</p>
+                </article>
+                {% endfor %}
+            </div>
+        {% else %}
+            <p class="empty-state">No announcements posted yet.</p>
+        {% endif %}
+    </section>
+
+    <section class="card section-card">
+        <h2>Private Messages from Mentor</h2>
+        {% if messages %}
+            <div class="announcement-list">
+                {% for m in messages %}
+                <article class="announcement-item">
+                    <div class="muted small-text">From {{ m.sender_name }} &middot; {{ m.created_at | ist_datetime }}</div>
+                    <h3>{{ m.subject }}</h3>
+                    <p>{{ m.body }}</p>
+                </article>
+                {% endfor %}
+            </div>
+        {% else %}
+            <p class="empty-state">No private messages from your mentor yet.</p>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

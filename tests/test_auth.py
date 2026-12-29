@@ -18,7 +18,7 @@ def test_register_success(client):
     )
     html = res.get_data(as_text=True)
     assert res.status_code == 200
-    assert "Registration successful! Please log in." in html
+    assert "Registration successful! Please sign in." in html
 
 
 def test_register_duplicate_email_rejected_case_insensitive(client):

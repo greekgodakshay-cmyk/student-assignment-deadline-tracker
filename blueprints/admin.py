@@ -1,0 +1,1650 @@
+"""ADMIN / MENTOR / TEACHER blueprint.
+
+Every endpoint independently enforces @admin_required.
+Never exposes student passwords, password hashes, or personal financial data.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import mimetypes
+import sqlite3
+import uuid
+from datetime import date
+from pathlib import Path
+from typing import Any, Optional
+
+from flask import (
+    Blueprint,
+    Response,
+    abort,
+    current_app,
+    flash,
+    g,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    session,
+    url_for,
+)
+
+import database
+from authz import admin_required
+from security import (
+    check_password_strength,
+    compute_sha256,
+    csv_safe_cell,
+    hash_password,
+    validate_document_upload,
+    verify_password,
+)
+from services import format_file_size, safe_original_filename
+from time_utils import format_ist_display, is_past_deadline, now_ist, now_ist_iso, today_ist
+from v2_services import (
+    SUBJECT_COLORS,
+    SUBJECT_ICONS,
+    build_mentor_dashboard_data,
+    create_notification,
+    distribute_official_assignment,
+    enroll_students,
+    get_latest_submission_map,
+    get_student_official_summary,
+    log_audit,
+)
+
+admin_bp = Blueprint("admin", __name__, url_prefix="/admin")
+
+
+def _safe_folder_path(folder_key: str, stored_name: str) -> Path:
+    base = Path(current_app.config[folder_key]).resolve()
+    base.mkdir(parents=True, exist_ok=True)
+    safe = Path(stored_name).name
+    target = (base / safe).resolve()
+    if not target.is_relative_to(base) or target == base:
+        abort(400)
+    return target
+
+
+def _resolve_target_students(db: sqlite3.Connection, form: Any) -> list[int]:
+    mode = (form.get("target_mode") or "all").strip()
+    if mode == "all":
+        rows = db.execute("SELECT id FROM users WHERE role = 'STUDENT' AND is_active = 1").fetchall()
+        return [int(r["id"]) for r in rows]
+    if mode == "department":
+        dept = (form.get("target_department") or "").strip()
+        if not dept:
+            return []
+        rows = db.execute(
+            "SELECT id FROM users WHERE role = 'STUDENT' AND is_active = 1 AND LOWER(COALESCE(department,'')) = LOWER(?)",
+            (dept,),
+        ).fetchall()
+        return [int(r["id"]) for r in rows]
+    if mode == "semester":
+        try:
+            sem = int(form.get("target_semester") or "0")
+        except ValueError:
+            return []
+        rows = db.execute(
+            "SELECT id FROM users WHERE role = 'STUDENT' AND is_active = 1 AND semester = ?",
+            (sem,),
+        ).fetchall()
+        return [int(r["id"]) for r in rows]
+    if mode == "section":
+        sec = (form.get("target_section") or "").strip()
+        sem_raw = (form.get("target_semester") or "").strip()
+        if not sec:
+            return []
+        if sem_raw:
+            try:
+                sem = int(sem_raw)
+            except ValueError:
+                return []
+            rows = db.execute(
+                "SELECT id FROM users WHERE role = 'STUDENT' AND is_active = 1 AND LOWER(COALESCE(section,'')) = LOWER(?) AND semester = ?",
+                (sec, sem),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                "SELECT id FROM users WHERE role = 'STUDENT' AND is_active = 1 AND LOWER(COALESCE(section,'')) = LOWER(?)",
+                (sec,),
+            ).fetchall()
+        return [int(r["id"]) for r in rows]
+    if mode == "selected":
+        out = []
+        for raw in form.getlist("student_ids"):
+            try:
+                out.append(int(raw))
+            except ValueError:
+                pass
+        return out
+    return []
+
+
+# ---------------------------------------------------------------------------
+# 1. Mentor Dashboard
+# ---------------------------------------------------------------------------
+
+@admin_bp.route("")
+@admin_bp.route("/")
+@admin_required
+def dashboard() -> Any:
+    db = database.get_db()
+    data = build_mentor_dashboard_data(db)
+    return render_template("admin/dashboard.html", data=data)
+
+
+# ---------------------------------------------------------------------------
+# 2. Student Management
+# ---------------------------------------------------------------------------
+
+@admin_bp.route("/students")
+@admin_required
+def students() -> Any:
+    db = database.get_db()
+    q = (request.args.get("q") or "").strip()
+    dept = (request.args.get("department") or "").strip()
+    sem_raw = (request.args.get("semester") or "").strip()
+    section = (request.args.get("section") or "").strip()
+    subject_raw = (request.args.get("subject_id") or "").strip()
+    completion = (request.args.get("completion") or "").strip()
+    status_filter = (request.args.get("status") or "").strip()
+    sort = (request.args.get("sort") or "name").strip()
+    try:
+        page = max(1, int(request.args.get("page") or "1"))
+    except ValueError:
+        page = 1
+    per_page = 15
+
+    clauses = ["u.role = 'STUDENT'"]
+    params: list[Any] = []
+    if q:
+        like = f"%{q}%"
+        clauses.append("(u.name LIKE ? OR COALESCE(u.usn,'') LIKE ? OR u.email LIKE ?)")
+        params.extend([like, like, like])
+    if dept:
+        clauses.append("LOWER(COALESCE(u.department,'')) = LOWER(?)")
+        params.append(dept)
+    if sem_raw:
+        try:
+            clauses.append("u.semester = ?")
+            params.append(int(sem_raw))
+        except ValueError:
+            pass
+    if section:
+        clauses.append("LOWER(COALESCE(u.section,'')) = LOWER(?)")
+        params.append(section)
+    if status_filter == "active":
+        clauses.append("u.is_active = 1")
+    elif status_filter == "disabled":
+        clauses.append("u.is_active = 0")
+    if subject_raw:
+        try:
+            sid = int(subject_raw)
+            clauses.append(
+                "EXISTS (SELECT 1 FROM subject_enrollments se WHERE se.student_id = u.id AND se.subject_id = ? AND se.status = 'Active')"
+            )
+            params.append(sid)
+        except ValueError:
+            pass
+
+    rows = db.execute(
+        f"""
+        SELECT u.id, u.name, u.usn, u.email, u.department, u.semester, u.section,
+               u.is_active, u.last_login_at, u.created_at
+        FROM users u
+        WHERE {' AND '.join(clauses)}
+        ORDER BY LOWER(u.name) ASC
+        """,
+        params,
+    ).fetchall()
+
+    enriched = []
+    for r in rows:
+        sid = int(r["id"])
+        summary = get_student_official_summary(db, sid)
+        subj_count = int(
+            db.execute(
+                "SELECT COUNT(*) FROM subject_enrollments WHERE student_id = ? AND status = 'Active'",
+                (sid,),
+            ).fetchone()[0]
+        )
+        if completion == "low" and summary["completion_pct"] >= 50:
+            continue
+        if completion == "mid" and not (50 <= summary["completion_pct"] < 80):
+            continue
+        if completion == "high" and summary["completion_pct"] < 80:
+            continue
+        if completion == "attention" and summary["overdue"] == 0 and summary["completion_pct"] >= 50:
+            continue
+        enriched.append({**dict(r), **summary, "enrolled_subjects": subj_count})
+
+    if sort == "completion_desc":
+        enriched.sort(key=lambda x: (-x["completion_pct"], x["name"].lower()))
+    elif sort == "completion_asc":
+        enriched.sort(key=lambda x: (x["completion_pct"], x["name"].lower()))
+    elif sort == "overdue":
+        enriched.sort(key=lambda x: (-x["overdue"], x["completion_pct"], x["name"].lower()))
+    elif sort == "recent":
+        enriched.sort(key=lambda x: (x["last_login_at"] or ""), reverse=True)
+    else:
+        enriched.sort(key=lambda x: x["name"].lower())
+
+    total_count = len(enriched)
+    total_pages = max(1, (total_count + per_page - 1) // per_page)
+    page = min(page, total_pages)
+    page_items = enriched[(page - 1) * per_page : page * per_page]
+
+    departments = [
+        r[0]
+        for r in db.execute(
+            "SELECT DISTINCT department FROM users WHERE role = 'STUDENT' AND department IS NOT NULL AND TRIM(department) != '' ORDER BY department"
+        ).fetchall()
+    ]
+    sections = [
+        r[0]
+        for r in db.execute(
+            "SELECT DISTINCT section FROM users WHERE role = 'STUDENT' AND section IS NOT NULL AND TRIM(section) != '' ORDER BY section"
+        ).fetchall()
+    ]
+    all_subjects = db.execute(
+        "SELECT id, name, code FROM academic_subjects WHERE status = 'Active' ORDER BY LOWER(name)"
+    ).fetchall()
+
+    return render_template(
+        "admin/students.html",
+        students=page_items,
+        total_count=total_count,
+        page=page,
+        total_pages=total_pages,
+        filters={
+            "q": q,
+            "department": dept,
+            "semester": sem_raw,
+            "section": section,
+            "subject_id": subject_raw,
+            "completion": completion,
+            "status": status_filter,
+            "sort": sort,
+        },
+        departments=departments,
+        sections=sections,
+        subjects=all_subjects,
+    )
+
+
+@admin_bp.route("/students/<int:student_id>")
+@admin_required
+def student_detail(student_id: int) -> Any:
+    db = database.get_db()
+    # Explicitly exclude password_hash and any financial tables!
+    student = db.execute(
+        """
+        SELECT id, name, usn, email, department, semester, section,
+               is_active, last_login_at, created_at
+        FROM users
+        WHERE id = ? AND role = 'STUDENT'
+        """,
+        (student_id,),
+    ).fetchone()
+    if student is None:
+        abort(404)
+
+    summary = get_student_official_summary(db, student_id)
+    enrollments = db.execute(
+        """
+        SELECT se.*, s.name, s.code, s.color, s.semester, s.department
+        FROM subject_enrollments se
+        JOIN academic_subjects s ON s.id = se.subject_id
+        WHERE se.student_id = ?
+        ORDER BY se.status ASC, LOWER(s.name) ASC
+        """,
+        (student_id,),
+    ).fetchall()
+
+    available_subjects = db.execute(
+        """
+        SELECT id, name, code FROM academic_subjects
+        WHERE status = 'Active'
+          AND id NOT IN (
+              SELECT subject_id FROM subject_enrollments
+              WHERE student_id = ? AND status = 'Active'
+          )
+        ORDER BY LOWER(name) ASC
+        """,
+        (student_id,),
+    ).fetchall()
+
+    assignments = db.execute(
+        """
+        SELECT ar.progress_status, ar.assigned_at,
+               oa.id AS assignment_id, oa.title, oa.deadline_date, oa.deadline_time,
+               oa.max_marks, oa.priority, s.name AS subject_name, s.code AS subject_code
+        FROM assignment_recipients ar
+        JOIN official_assignments oa ON oa.id = ar.assignment_id
+        JOIN academic_subjects s ON s.id = oa.subject_id
+        WHERE ar.student_id = ? AND oa.status = 'Published'
+        ORDER BY oa.deadline_date DESC, oa.id DESC
+        """,
+        (student_id,),
+    ).fetchall()
+
+    latest_map = get_latest_submission_map(db, student_id=student_id)
+    ref_now = now_ist()
+    history = []
+    subject_perf: dict[str, dict[str, Any]] = {}
+    for a in assignments:
+        aid = int(a["assignment_id"])
+        sub = latest_map.get((aid, student_id))
+        past_dl = is_past_deadline(a["deadline_date"], a["deadline_time"], reference=ref_now)
+        history.append({**dict(a), "submission": sub, "is_overdue": past_dl and (sub is None or sub["evaluation_status"] == "Returned for Revision")})
+        key = a["subject_name"]
+        sp = subject_perf.setdefault(key, {"subject_name": key, "code": a["subject_code"], "total": 0, "done": 0, "marks_obt": 0.0, "marks_pos": 0.0})
+        sp["total"] += 1
+        if sub is not None and sub["evaluation_status"] != "Returned for Revision":
+            sp["done"] += 1
+            if sub["evaluation_status"] == "Evaluated" and sub["marks"] is not None:
+                sp["marks_obt"] += float(sub["marks"])
+                sp["marks_pos"] += float(a["max_marks"])
+
+    subject_perf_list = [
+        {
+            **v,
+            "completion_pct": round((v["done"] * 100.0) / v["total"], 1) if v["total"] else 0.0,
+            "avg_marks_pct": round((v["marks_obt"] * 100.0) / v["marks_pos"], 1) if v["marks_pos"] else None,
+        }
+        for v in subject_perf.values()
+    ]
+
+    messages = db.execute(
+        """
+        SELECT dm.*, u.name AS sender_name
+        FROM direct_messages dm
+        JOIN users u ON u.id = dm.sender_id
+        WHERE dm.recipient_id = ?
+        ORDER BY dm.created_at DESC, dm.id DESC
+        LIMIT 20
+        """,
+        (student_id,),
+    ).fetchall()
+
+    recent_audit = db.execute(
+        """
+        SELECT * FROM audit_logs
+        WHERE (actor_id = ? OR (entity_type = 'user' AND entity_id = ?))
+          AND entity_type NOT IN ('budget', 'financial_transaction')
+        ORDER BY created_at DESC, id DESC
+        LIMIT 15
+        """,
+        (student_id, student_id),
+    ).fetchall()
+
+    return render_template(
+        "admin/student_detail.html",
+        student=student,
+        summary=summary,
+        enrollments=enrollments,
+        available_subjects=available_subjects,
+        history=history,
+        subject_perf=subject_perf_list,
+        messages=messages,
+        recent_audit=recent_audit,
+    )
+
+
+@admin_bp.route("/students/<int:student_id>/toggle-status", methods=["POST"])
+@admin_required
+def toggle_student_status(student_id: int) -> Any:
+    db = database.get_db()
+    student = db.execute(
+        "SELECT id, name, role, is_active FROM users WHERE id = ?",
+        (student_id,),
+    ).fetchone()
+    if student is None:
+        abort(404)
+    # Guard: sole ADMIN can never be disabled or demoted
+    if (student["role"] or "").upper() == "ADMIN":
+        flash("The sole administrator account cannot be disabled.", "error")
+        return redirect(url_for("admin.students"))
+
+    new_status = 0 if int(student["is_active"]) == 1 else 1
+    # Increment session_version to IMMEDIATELY invalidate existing browser sessions!
+    db.execute(
+        """
+        UPDATE users
+        SET is_active = ?, session_version = session_version + 1, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+        """,
+        (new_status, student_id),
+    )
+    action_word = "reactivated" if new_status == 1 else "deactivated"
+    log_audit(
+        db,
+        g.user["id"],
+        "ADMIN",
+        f"student_{action_word}",
+        "user",
+        f"Mentor {action_word} student account '{student['name']}' (id={student_id}).",
+        student_id,
+        request.remote_addr,
+    )
+    db.commit()
+    flash(f"Student account {action_word}.", "success")
+    return redirect(url_for("admin.student_detail", student_id=student_id))
+
+
+@admin_bp.route("/students/<int:student_id>/enroll", methods=["POST"])
+@admin_required
+def enroll_single_student(student_id: int) -> Any:
+    db = database.get_db()
+    try:
+        subject_id = int(request.form.get("subject_id") or "0")
+    except ValueError:
+        flash("Invalid subject selected.", "error")
+        return redirect(url_for("admin.student_detail", student_id=student_id))
+    changed = enroll_students(db, subject_id, [student_id], g.user["id"])
+    if changed:
+        log_audit(
+            db,
+            g.user["id"],
+            "ADMIN",
+            "enrollment_added",
+            "enrollment",
+            f"Enrolled student id={student_id} into academic subject id={subject_id}.",
+            subject_id,
+            request.remote_addr,
+        )
+        db.commit()
+        flash("Subject assigned to student.", "success")
+    else:
+        flash("Student is already enrolled in this subject.", "info")
+    return redirect(url_for("admin.student_detail", student_id=student_id))
+
+
+@admin_bp.route("/students/<int:student_id>/enroll/<int:subject_id>/remove", methods=["POST"])
+@admin_required
+def remove_student_enrollment(student_id: int, subject_id: int) -> Any:
+    db = database.get_db()
+    db.execute(
+        """
+        UPDATE subject_enrollments
+        SET status = 'Removed', removed_at = ?
+        WHERE student_id = ? AND subject_id = ?
+        """,
+        (now_ist_iso(), student_id, subject_id),
+    )
+    log_audit(
+        db,
+        g.user["id"],
+        "ADMIN",
+        "enrollment_removed",
+        "enrollment",
+        f"Removed active enrollment (history preserved) for student id={student_id} from subject id={subject_id}.",
+        subject_id,
+        request.remote_addr,
+    )
+    db.commit()
+    flash("Subject enrollment removed. Submission history has been preserved.", "success")
+    return redirect(url_for("admin.student_detail", student_id=student_id))
+
+
+@admin_bp.route("/students/<int:student_id>/message", methods=["POST"])
+@admin_required
+def send_student_message(student_id: int) -> Any:
+    db = database.get_db()
+    student = db.execute("SELECT id, name FROM users WHERE id = ? AND role = 'STUDENT'", (student_id,)).fetchone()
+    if student is None:
+        abort(404)
+    subject = (request.form.get("subject") or "").strip()
+    body = (request.form.get("body") or "").strip()
+    if not subject or not body:
+        flash("Message subject and content are required.", "error")
+        return redirect(url_for("admin.student_detail", student_id=student_id))
+    cur = db.execute(
+        """
+        INSERT INTO direct_messages (sender_id, recipient_id, subject, body, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (g.user["id"], student_id, subject[:160], body[:2000], now_ist_iso()),
+    )
+    create_notification(
+        db,
+        student_id,
+        "message",
+        f"Message from Mentor: {subject[:80]}",
+        body[:180],
+        dedupe_key=f"msg:{cur.lastrowid}:{student_id}",
+        link_url="/announcements",
+    )
+    log_audit(
+        db,
+        g.user["id"],
+        "ADMIN",
+        "mentor_message_sent",
+        "message",
+        f"Sent private academic message to student id={student_id}.",
+        cur.lastrowid,
+        request.remote_addr,
+    )
+    db.commit()
+    flash("Private academic message sent.", "success")
+    return redirect(url_for("admin.student_detail", student_id=student_id))
+
+
+# ---------------------------------------------------------------------------
+# 3. Institutional Subject Management
+# ---------------------------------------------------------------------------
+
+@admin_bp.route("/subjects")
+@admin_required
+def subjects() -> Any:
+    db = database.get_db()
+    status_filter = (request.args.get("status") or "Active").strip()
+    if status_filter not in ("Active", "Archived", "All"):
+        status_filter = "Active"
+
+    where = "" if status_filter == "All" else "WHERE s.status = ?"
+    params = () if status_filter == "All" else (status_filter,)
+    rows = db.execute(
+        f"""
+        SELECT s.*,
+               (SELECT COUNT(*) FROM subject_enrollments se WHERE se.subject_id = s.id AND se.status = 'Active') AS enrolled_count,
+               (SELECT COUNT(*) FROM official_assignments oa WHERE oa.subject_id = s.id AND oa.status != 'Archived') AS assignment_count
+        FROM academic_subjects s
+        {where}
+        ORDER BY s.status ASC, LOWER(s.name) ASC
+        """,
+        params,
+    ).fetchall()
+
+    students_list = db.execute(
+        "SELECT id, name, usn, department, semester, section FROM users WHERE role = 'STUDENT' AND is_active = 1 ORDER BY LOWER(name)"
+    ).fetchall()
+    departments = sorted({s["department"] for s in students_list if s["department"]})
+    sections = sorted({s["section"] for s in students_list if s["section"]})
+
+    edit_id_raw = (request.args.get("edit") or "").strip()
+    edit_subject = None
+    if edit_id_raw.isdigit():
+        edit_subject = db.execute("SELECT * FROM academic_subjects WHERE id = ?", (int(edit_id_raw),)).fetchone()
+
+    return render_template(
+        "admin/subjects.html",
+        subjects=rows,
+        status_filter=status_filter,
+        students_list=students_list,
+        departments=departments,
+        sections=sections,
+        colors=SUBJECT_COLORS,
+        icons=SUBJECT_ICONS,
+        edit_subject=edit_subject,
+    )
+
+
+@admin_bp.route("/subjects/create", methods=["POST"])
+@admin_required
+def create_subject() -> Any:
+    db = database.get_db()
+    name = (request.form.get("name") or "").strip()
+    code = (request.form.get("code") or "").strip().upper()
+    description = (request.form.get("description") or "").strip()
+    semester_raw = (request.form.get("semester") or "").strip()
+    department = (request.form.get("department") or "").strip()
+    section = (request.form.get("section") or "").strip()
+    academic_year = (request.form.get("academic_year") or "").strip()
+    color = (request.form.get("color") or "#C9A44C").strip()
+    icon = (request.form.get("icon") or "book").strip()
+
+    if not name or not code:
+        flash("Subject name and subject code are required.", "error")
+        return redirect(url_for("admin.subjects"))
+    if color not in SUBJECT_COLORS:
+        color = "#C9A44C"
+    if icon not in SUBJECT_ICONS:
+        icon = "book"
+    semester: Optional[int] = None
+    if semester_raw:
+        try:
+            semester = int(semester_raw)
+            if not (1 <= semester <= 12):
+                raise ValueError
+        except ValueError:
+            flash("Semester must be between 1 and 12.", "error")
+            return redirect(url_for("admin.subjects"))
+
+    try:
+        cur = db.execute(
+            """
+            INSERT INTO academic_subjects
+                (name, code, description, semester, department, section, academic_year,
+                 color, icon, status, created_by, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, ?)
+            """,
+            (
+                name[:120],
+                code[:30],
+                description[:1000] or None,
+                semester,
+                department[:80] or None,
+                section[:20] or None,
+                academic_year[:20] or None,
+                color,
+                icon,
+                g.user["id"],
+                now_ist_iso(),
+                now_ist_iso(),
+            ),
+        )
+        sid = int(cur.lastrowid)
+        # Optional auto-enrollment during creation
+        if request.form.get("enroll_now") == "1":
+            targets = _resolve_target_students(db, request.form)
+            enroll_students(db, sid, targets, g.user["id"])
+
+        log_audit(
+            db,
+            g.user["id"],
+            "ADMIN",
+            "subject_created",
+            "academic_subject",
+            f"Created official subject '{name}' ({code}).",
+            sid,
+            request.remote_addr,
+        )
+        db.commit()
+        flash(f"Subject '{name}' ({code}) created.", "success")
+    except sqlite3.IntegrityError:
+        flash(f"A subject with code '{code}' already exists for that academic year.", "error")
+    return redirect(url_for("admin.subjects"))
+
+
+@admin_bp.route("/subjects/<int:subject_id>/edit", methods=["POST"])
+@admin_required
+def edit_subject(subject_id: int) -> Any:
+    db = database.get_db()
+    subj = db.execute("SELECT * FROM academic_subjects WHERE id = ?", (subject_id,)).fetchone()
+    if subj is None:
+        abort(404)
+    name = (request.form.get("name") or "").strip()
+    code = (request.form.get("code") or "").strip().upper()
+    description = (request.form.get("description") or "").strip()
+    semester_raw = (request.form.get("semester") or "").strip()
+    department = (request.form.get("department") or "").strip()
+    section = (request.form.get("section") or "").strip()
+    academic_year = (request.form.get("academic_year") or "").strip()
+    color = (request.form.get("color") or subj["color"]).strip()
+    icon = (request.form.get("icon") or subj["icon"]).strip()
+    if not name or not code:
+        flash("Subject name and code are required.", "error")
+        return redirect(url_for("admin.subjects", edit=subject_id))
+    semester = int(semester_raw) if semester_raw.isdigit() and 1 <= int(semester_raw) <= 12 else None
+    try:
+        db.execute(
+            """
+            UPDATE academic_subjects
+            SET name = ?, code = ?, description = ?, semester = ?, department = ?,
+                section = ?, academic_year = ?, color = ?, icon = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                name[:120],
+                code[:30],
+                description[:1000] or None,
+                semester,
+                department[:80] or None,
+                section[:20] or None,
+                academic_year[:20] or None,
+                color if color in SUBJECT_COLORS else "#C9A44C",
+                icon if icon in SUBJECT_ICONS else "book",
+                now_ist_iso(),
+                subject_id,
+            ),
+        )
+        log_audit(
+            db, g.user["id"], "ADMIN", "subject_updated", "academic_subject",
+            f"Updated official subject '{name}' ({code}).", subject_id, request.remote_addr,
+        )
+        db.commit()
+        flash("Subject updated.", "success")
+    except sqlite3.IntegrityError:
+        flash("Another subject already uses that code and academic year.", "error")
+    return redirect(url_for("admin.subjects"))
+
+
+@admin_bp.route("/subjects/<int:subject_id>/toggle-archive", methods=["POST"])
+@admin_required
+def toggle_archive_subject(subject_id: int) -> Any:
+    db = database.get_db()
+    subj = db.execute("SELECT id, name, status FROM academic_subjects WHERE id = ?", (subject_id,)).fetchone()
+    if subj is None:
+        abort(404)
+    new_status = "Archived" if subj["status"] == "Active" else "Active"
+    db.execute(
+        "UPDATE academic_subjects SET status = ?, updated_at = ? WHERE id = ?",
+        (new_status, now_ist_iso(), subject_id),
+    )
+    log_audit(
+        db, g.user["id"], "ADMIN", f"subject_{new_status.lower()}", "academic_subject",
+        f"Marked subject '{subj['name']}' as {new_status}.", subject_id, request.remote_addr,
+    )
+    db.commit()
+    flash(f"Subject '{subj['name']}' is now {new_status}.", "success")
+    return redirect(url_for("admin.subjects"))
+
+
+@admin_bp.route("/subjects/<int:subject_id>/enroll", methods=["POST"])
+@admin_required
+def enroll_subject(subject_id: int) -> Any:
+    db = database.get_db()
+    subj = db.execute("SELECT id, name FROM academic_subjects WHERE id = ?", (subject_id,)).fetchone()
+    if subj is None:
+        abort(404)
+    targets = _resolve_target_students(db, request.form)
+    if not targets:
+        flash("No matching active students found for the selected target.", "error")
+        return redirect(url_for("admin.subjects"))
+    changed = enroll_students(db, subject_id, targets, g.user["id"])
+    log_audit(
+        db, g.user["id"], "ADMIN", "enrollment_bulk", "enrollment",
+        f"Enrolled {changed} student(s) in '{subj['name']}'.", subject_id, request.remote_addr,
+    )
+    db.commit()
+    flash(f"Enrolled {changed} new/returning student(s) in '{subj['name']}'.", "success")
+    return redirect(url_for("admin.subjects"))
+
+
+# ---------------------------------------------------------------------------
+# 4. Official Assignment Management
+# ---------------------------------------------------------------------------
+
+@admin_bp.route("/assignments")
+@admin_required
+def assignments() -> Any:
+    db = database.get_db()
+    status_filter = (request.args.get("status") or "All").strip()
+    subject_filter = (request.args.get("subject_id") or "").strip()
+    deadline_filter = (request.args.get("deadline") or "").strip()
+    today_str = today_ist().isoformat()
+
+    clauses = []
+    params: list[Any] = []
+    if status_filter in ("Draft", "Published", "Archived"):
+        clauses.append("oa.status = ?")
+        params.append(status_filter)
+    if subject_filter.isdigit():
+        clauses.append("oa.subject_id = ?")
+        params.append(int(subject_filter))
+    if deadline_filter == "upcoming":
+        clauses.append("oa.status = 'Published' AND oa.deadline_date >= ?")
+        params.append(today_str)
+    elif deadline_filter == "overdue":
+        clauses.append("oa.status = 'Published' AND oa.deadline_date < ?")
+        params.append(today_str)
+
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    rows = db.execute(
+        f"""
+        SELECT oa.*, s.name AS subject_name, s.code AS subject_code, s.color AS subject_color,
+               (SELECT COUNT(*) FROM assignment_recipients ar WHERE ar.assignment_id = oa.id) AS recipient_count,
+               (SELECT COUNT(DISTINCT sub.student_id) FROM submissions sub
+                WHERE sub.assignment_id = oa.id AND sub.evaluation_status != 'Returned for Revision') AS submitted_count,
+               (SELECT COUNT(*) FROM submissions sub
+                WHERE sub.assignment_id = oa.id AND sub.evaluation_status IN ('Submitted','Under Review')) AS pending_eval_count
+        FROM official_assignments oa
+        JOIN academic_subjects s ON s.id = oa.subject_id
+        {where}
+        ORDER BY
+            CASE oa.status WHEN 'Published' THEN 1 WHEN 'Draft' THEN 2 ELSE 3 END,
+            oa.deadline_date DESC, oa.id DESC
+        """,
+        params,
+    ).fetchall()
+
+    subjects_list = db.execute("SELECT id, name, code FROM academic_subjects WHERE status = 'Active' ORDER BY LOWER(name)").fetchall()
+    return render_template(
+        "admin/assignments.html",
+        assignments=rows,
+        subjects=subjects_list,
+        filters={"status": status_filter, "subject_id": subject_filter, "deadline": deadline_filter},
+    )
+
+
+@admin_bp.route("/assignments/create", methods=["GET", "POST"])
+@admin_required
+def create_assignment() -> Any:
+    db = database.get_db()
+    subjects_list = db.execute("SELECT id, name, code FROM academic_subjects WHERE status = 'Active' ORDER BY LOWER(name)").fetchall()
+    students_list = db.execute(
+        "SELECT id, name, usn, department, semester, section FROM users WHERE role = 'STUDENT' AND is_active = 1 ORDER BY LOWER(name)"
+    ).fetchall()
+
+    if request.method == "POST":
+        return _save_assignment_form(db, None, subjects_list, students_list)
+
+    return render_template(
+        "admin/assignment_form.html",
+        mode="create",
+        assignment=None,
+        subjects=subjects_list,
+        students_list=students_list,
+        today_iso=today_ist().isoformat(),
+    )
+
+
+@admin_bp.route("/assignments/<int:assignment_id>/edit", methods=["GET", "POST"])
+@admin_required
+def edit_assignment(assignment_id: int) -> Any:
+    db = database.get_db()
+    assignment = db.execute("SELECT * FROM official_assignments WHERE id = ?", (assignment_id,)).fetchone()
+    if assignment is None:
+        abort(404)
+    subjects_list = db.execute("SELECT id, name, code FROM academic_subjects ORDER BY LOWER(name)").fetchall()
+    students_list = db.execute(
+        "SELECT id, name, usn, department, semester, section FROM users WHERE role = 'STUDENT' AND is_active = 1 ORDER BY LOWER(name)"
+    ).fetchall()
+
+    if request.method == "POST":
+        return _save_assignment_form(db, assignment, subjects_list, students_list)
+
+    return render_template(
+        "admin/assignment_form.html",
+        mode="edit",
+        assignment=assignment,
+        subjects=subjects_list,
+        students_list=students_list,
+        today_iso=today_ist().isoformat(),
+    )
+
+
+def _save_assignment_form(
+    db: sqlite3.Connection,
+    existing: Optional[sqlite3.Row],
+    subjects_list: list[sqlite3.Row],
+    students_list: list[sqlite3.Row],
+) -> Any:
+    title = (request.form.get("title") or "").strip()
+    subject_raw = (request.form.get("subject_id") or "").strip()
+    description = (request.form.get("description") or "").strip()
+    instructions = (request.form.get("instructions") or "").strip()
+    reference_material = (request.form.get("reference_material") or "").strip()
+    priority = (request.form.get("priority") or "Medium").strip()
+    assigned_date = (request.form.get("assigned_date") or today_ist().isoformat()).strip()
+    deadline_date = (request.form.get("deadline_date") or "").strip()
+    deadline_time = (request.form.get("deadline_time") or "23:59").strip() or "23:59"
+    max_marks_raw = (request.form.get("max_marks") or "100").strip()
+    est_raw = (request.form.get("estimated_minutes") or "60").strip()
+    allow_late = 1 if request.form.get("allow_late") == "1" else 0
+    allow_resub = 1 if request.form.get("allow_resubmission") == "1" else 0
+    action = (request.form.get("action") or "draft").strip()
+    status = "Published" if action == "publish" else (existing["status"] if existing and action == "keep" else "Draft")
+
+    errors = []
+    if not title or len(title) > 160:
+        errors.append("Assignment title is required (max 160 chars).")
+    if not subject_raw.isdigit():
+        errors.append("Please select a valid subject.")
+    try:
+        date.fromisoformat(assigned_date)
+    except ValueError:
+        errors.append("Assigned date must be YYYY-MM-DD.")
+    try:
+        date.fromisoformat(deadline_date)
+    except ValueError:
+        errors.append("Deadline date must be YYYY-MM-DD.")
+    try:
+        max_marks = float(max_marks_raw)
+        if not (0 < max_marks <= 1000):
+            raise ValueError
+    except ValueError:
+        max_marks = 100.0
+        errors.append("Maximum marks must be between 1 and 1000.")
+    try:
+        est_minutes = max(0, min(6000, int(est_raw or "60")))
+    except ValueError:
+        est_minutes = 60
+        errors.append("Estimated minutes must be a whole number.")
+    if priority not in ("Low", "Medium", "High"):
+        priority = "Medium"
+
+    # Optional mentor reference file upload
+    att_orig = existing["attachment_original_name"] if existing else None
+    att_stored = existing["attachment_stored_name"] if existing else None
+    att_size = existing["attachment_file_size"] if existing else None
+    att_ctype = existing["attachment_content_type"] if existing else None
+
+    file_obj = request.files.get("attachment")
+    if file_obj and file_obj.filename:
+        raw_bytes = file_obj.read()
+        ok, ext, err = validate_document_upload(
+            file_obj.filename,
+            raw_bytes,
+            current_app.config["ALLOWED_SUBMISSION_EXTENSIONS"],
+            current_app.config["MAX_CONTENT_LENGTH"],
+        )
+        if not ok:
+            errors.append(err)
+        else:
+            stored = f"{uuid.uuid4().hex}.{ext}"
+            target = _safe_folder_path("MATERIALS_FOLDER", stored)
+            target.write_bytes(raw_bytes)
+            att_orig = safe_original_filename(file_obj.filename)
+            att_stored = stored
+            att_size = len(raw_bytes)
+            att_ctype = mimetypes.guess_type(att_orig)[0] or "application/octet-stream"
+
+    if errors:
+        for e in errors:
+            flash(e, "error")
+        return render_template(
+            "admin/assignment_form.html",
+            mode="edit" if existing else "create",
+            assignment=existing,
+            subjects=subjects_list,
+            students_list=students_list,
+            today_iso=today_ist().isoformat(),
+        )
+
+    subject_id = int(subject_raw)
+    ts = now_ist_iso()
+
+    if existing is None:
+        cur = db.execute(
+            """
+            INSERT INTO official_assignments (
+                subject_id, created_by, title, description, instructions, reference_material,
+                attachment_original_name, attachment_stored_name, attachment_file_size, attachment_content_type,
+                priority, assigned_date, deadline_date, deadline_time, max_marks, estimated_minutes,
+                allow_late, allow_resubmission, status, published_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                subject_id, g.user["id"], title, description or None, instructions or None,
+                reference_material or None, att_orig, att_stored, att_size, att_ctype,
+                priority, assigned_date, deadline_date, deadline_time[:5], max_marks, est_minutes,
+                allow_late, allow_resub, status, (ts if status == "Published" else None), ts, ts,
+            ),
+        )
+        aid = int(cur.lastrowid)
+        log_audit(
+            db, g.user["id"], "ADMIN",
+            "assignment_published" if status == "Published" else "assignment_draft_created",
+            "official_assignment",
+            f"Created {status.lower()} official assignment '{title}'.", aid, request.remote_addr,
+        )
+    else:
+        aid = int(existing["id"])
+        published_at = existing["published_at"] or (ts if status == "Published" else None)
+        db.execute(
+            """
+            UPDATE official_assignments SET
+                subject_id = ?, title = ?, description = ?, instructions = ?, reference_material = ?,
+                attachment_original_name = ?, attachment_stored_name = ?, attachment_file_size = ?, attachment_content_type = ?,
+                priority = ?, assigned_date = ?, deadline_date = ?, deadline_time = ?, max_marks = ?, estimated_minutes = ?,
+                allow_late = ?, allow_resubmission = ?, status = ?, published_at = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                subject_id, title, description or None, instructions or None, reference_material or None,
+                att_orig, att_stored, att_size, att_ctype,
+                priority, assigned_date, deadline_date, deadline_time[:5], max_marks, est_minutes,
+                allow_late, allow_resub, status, published_at, ts, aid,
+            ),
+        )
+        log_audit(
+            db, g.user["id"], "ADMIN", "assignment_updated", "official_assignment",
+            f"Updated official assignment '{title}' (status={status}).", aid, request.remote_addr,
+        )
+
+    # Distribute to target students when publishing
+    if status == "Published":
+        target_mode = (request.form.get("target_mode") or "enrolled").strip()
+        if target_mode == "enrolled":
+            t_rows = db.execute(
+                "SELECT student_id FROM subject_enrollments WHERE subject_id = ? AND status = 'Active'",
+                (subject_id,),
+            ).fetchall()
+            targets = [int(r["student_id"]) for r in t_rows]
+        else:
+            targets = _resolve_target_students(db, request.form)
+            # Ensure target students are enrolled in the subject too? Keep explicit.
+        if targets:
+            distribute_official_assignment(db, aid, targets, notify=True)
+
+    db.commit()
+    flash(
+        f"Assignment '{title}' {'published and distributed!' if status == 'Published' else 'saved.'}",
+        "success",
+    )
+    return redirect(url_for("admin.assignment_detail", assignment_id=aid))
+
+
+@admin_bp.route("/assignments/<int:assignment_id>")
+@admin_required
+def assignment_detail(assignment_id: int) -> Any:
+    db = database.get_db()
+    asg = db.execute(
+        """
+        SELECT oa.*, s.name AS subject_name, s.code AS subject_code, s.color AS subject_color
+        FROM official_assignments oa
+        JOIN academic_subjects s ON s.id = oa.subject_id
+        WHERE oa.id = ?
+        """,
+        (assignment_id,),
+    ).fetchone()
+    if asg is None:
+        abort(404)
+
+    recipients = db.execute(
+        """
+        SELECT ar.*, u.name, u.usn, u.email, u.department, u.semester, u.section
+        FROM assignment_recipients ar
+        JOIN users u ON u.id = ar.student_id
+        WHERE ar.assignment_id = ?
+        ORDER BY LOWER(u.name) ASC
+        """,
+        (assignment_id,),
+    ).fetchall()
+
+    latest_map = get_latest_submission_map(db, assignment_id=assignment_id)
+    ref_now = now_ist()
+    rows = []
+    for r in recipients:
+        sub = latest_map.get((assignment_id, int(r["student_id"])))
+        past_dl = is_past_deadline(asg["deadline_date"], asg["deadline_time"], reference=ref_now)
+        rows.append(
+            {
+                **dict(r),
+                "submission": sub,
+                "is_overdue": past_dl and (sub is None or sub["evaluation_status"] == "Returned for Revision"),
+            }
+        )
+
+    return render_template(
+        "admin/assignment_detail.html",
+        assignment=asg,
+        recipients=rows,
+        format_file_size=format_file_size,
+    )
+
+
+@admin_bp.route("/assignments/<int:assignment_id>/publish", methods=["POST"])
+@admin_required
+def publish_assignment(assignment_id: int) -> Any:
+    db = database.get_db()
+    asg = db.execute("SELECT * FROM official_assignments WHERE id = ?", (assignment_id,)).fetchone()
+    if asg is None:
+        abort(404)
+    db.execute(
+        "UPDATE official_assignments SET status = 'Published', published_at = COALESCE(published_at, ?), updated_at = ? WHERE id = ?",
+        (now_ist_iso(), now_ist_iso(), assignment_id),
+    )
+    enrolled = [
+        int(r["student_id"])
+        for r in db.execute(
+            "SELECT student_id FROM subject_enrollments WHERE subject_id = ? AND status = 'Active'",
+            (asg["subject_id"],),
+        ).fetchall()
+    ]
+    added = distribute_official_assignment(db, assignment_id, enrolled, notify=True)
+    log_audit(
+        db, g.user["id"], "ADMIN", "assignment_published", "official_assignment",
+        f"Published '{asg['title']}' to {len(enrolled)} enrolled student(s).", assignment_id, request.remote_addr,
+    )
+    db.commit()
+    flash(f"Assignment published to {len(enrolled)} enrolled student(s) ({added} newly notified).", "success")
+    return redirect(url_for("admin.assignment_detail", assignment_id=assignment_id))
+
+
+@admin_bp.route("/assignments/<int:assignment_id>/extend-deadline", methods=["POST"])
+@admin_required
+def extend_deadline(assignment_id: int) -> Any:
+    db = database.get_db()
+    asg = db.execute("SELECT * FROM official_assignments WHERE id = ?", (assignment_id,)).fetchone()
+    if asg is None:
+        abort(404)
+    new_date = (request.form.get("deadline_date") or "").strip()
+    new_time = (request.form.get("deadline_time") or asg["deadline_time"] or "23:59").strip()[:5]
+    try:
+        date.fromisoformat(new_date)
+    except ValueError:
+        flash("Please enter a valid deadline date (YYYY-MM-DD).", "error")
+        return redirect(url_for("admin.assignment_detail", assignment_id=assignment_id))
+
+    old_dl = f"{asg['deadline_date']} {asg['deadline_time']}"
+    db.execute(
+        "UPDATE official_assignments SET deadline_date = ?, deadline_time = ?, updated_at = ? WHERE id = ?",
+        (new_date, new_time, now_ist_iso(), assignment_id),
+    )
+    recipients = db.execute(
+        "SELECT student_id FROM assignment_recipients WHERE assignment_id = ?", (assignment_id,)
+    ).fetchall()
+    for r in recipients:
+        create_notification(
+            db,
+            int(r["student_id"]),
+            "deadline_extended",
+            f"Deadline Updated: {asg['title']}",
+            f"New deadline: {new_date} at {new_time} IST (previously {old_dl} IST).",
+            dedupe_key=f"dl_ext:{assignment_id}:{new_date}:{new_time}:{r['student_id']}",
+            link_url=f"/my-assignments/{assignment_id}",
+        )
+    log_audit(
+        db, g.user["id"], "ADMIN", "deadline_modified", "official_assignment",
+        f"Changed deadline for '{asg['title']}' from {old_dl} to {new_date} {new_time} IST.",
+        assignment_id, request.remote_addr,
+    )
+    db.commit()
+    flash(f"Deadline updated to {new_date} at {new_time} IST and students notified.", "success")
+    return redirect(url_for("admin.assignment_detail", assignment_id=assignment_id))
+
+
+@admin_bp.route("/assignments/<int:assignment_id>/duplicate", methods=["POST"])
+@admin_required
+def duplicate_assignment(assignment_id: int) -> Any:
+    db = database.get_db()
+    asg = db.execute("SELECT * FROM official_assignments WHERE id = ?", (assignment_id,)).fetchone()
+    if asg is None:
+        abort(404)
+    ts = now_ist_iso()
+    cur = db.execute(
+        """
+        INSERT INTO official_assignments (
+            subject_id, created_by, title, description, instructions, reference_material,
+            priority, assigned_date, deadline_date, deadline_time, max_marks, estimated_minutes,
+            allow_late, allow_resubmission, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Draft', ?, ?)
+        """,
+        (
+            asg["subject_id"], g.user["id"], f"{asg['title']} (Copy)"[:160],
+            asg["description"], asg["instructions"], asg["reference_material"],
+            asg["priority"], today_ist().isoformat(), asg["deadline_date"], asg["deadline_time"],
+            asg["max_marks"], asg["estimated_minutes"], asg["allow_late"], asg["allow_resubmission"],
+            ts, ts,
+        ),
+    )
+    db.commit()
+    flash("Duplicated assignment as Draft.", "success")
+    return redirect(url_for("admin.edit_assignment", assignment_id=cur.lastrowid))
+
+
+@admin_bp.route("/assignments/<int:assignment_id>/archive", methods=["POST"])
+@admin_required
+def archive_assignment(assignment_id: int) -> Any:
+    db = database.get_db()
+    asg = db.execute("SELECT id, title, status FROM official_assignments WHERE id = ?", (assignment_id,)).fetchone()
+    if asg is None:
+        abort(404)
+    new_status = "Archived" if asg["status"] != "Archived" else "Draft"
+    db.execute(
+        "UPDATE official_assignments SET status = ?, updated_at = ? WHERE id = ?",
+        (new_status, now_ist_iso(), assignment_id),
+    )
+    log_audit(
+        db, g.user["id"], "ADMIN", "assignment_archived", "official_assignment",
+        f"Changed status of '{asg['title']}' to {new_status}.", assignment_id, request.remote_addr,
+    )
+    db.commit()
+    flash(f"Assignment moved to {new_status}.", "success")
+    return redirect(url_for("admin.assignments"))
+
+
+@admin_bp.route("/assignments/<int:assignment_id>/material")
+@admin_required
+def download_material(assignment_id: int) -> Any:
+    db = database.get_db()
+    asg = db.execute("SELECT attachment_original_name, attachment_stored_name, attachment_content_type FROM official_assignments WHERE id = ?", (assignment_id,)).fetchone()
+    if asg is None or not asg["attachment_stored_name"]:
+        abort(404)
+    path = _safe_folder_path("MATERIALS_FOLDER", asg["attachment_stored_name"])
+    if not path.is_file():
+        abort(404)
+    return send_file(path, as_attachment=True, download_name=asg["attachment_original_name"] or "material", mimetype=asg["attachment_content_type"] or "application/octet-stream")
+
+
+@admin_bp.route("/assignments/<int:assignment_id>/export-csv")
+@admin_required
+def export_assignment_csv(assignment_id: int) -> Any:
+    db = database.get_db()
+    asg = db.execute("SELECT oa.*, s.name AS subject_name, s.code AS subject_code FROM official_assignments oa JOIN academic_subjects s ON s.id = oa.subject_id WHERE oa.id = ?", (assignment_id,)).fetchone()
+    if asg is None:
+        abort(404)
+    recipients = db.execute(
+        """
+        SELECT u.name, u.usn, u.email, u.department, u.semester, u.section, ar.progress_status, u.id AS student_id
+        FROM assignment_recipients ar JOIN users u ON u.id = ar.student_id
+        WHERE ar.assignment_id = ? ORDER BY LOWER(u.name)
+        """,
+        (assignment_id,),
+    ).fetchall()
+    latest_map = get_latest_submission_map(db, assignment_id=assignment_id)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["Assignment", "Subject", "Student Name", "USN", "Email", "Department", "Semester", "Section", "Progress", "Version", "Submitted At (IST)", "Late", "Evaluation Status", "Marks", "Max Marks", "Feedback"])
+    for r in recipients:
+        sub = latest_map.get((assignment_id, int(r["student_id"])))
+        writer.writerow([
+            csv_safe_cell(asg["title"]),
+            csv_safe_cell(f"{asg['subject_name']} ({asg['subject_code']})"),
+            csv_safe_cell(r["name"]),
+            csv_safe_cell(r["usn"] or ""),
+            csv_safe_cell(r["email"]),
+            csv_safe_cell(r["department"] or ""),
+            csv_safe_cell(r["semester"] or ""),
+            csv_safe_cell(r["section"] or ""),
+            csv_safe_cell(r["progress_status"]),
+            csv_safe_cell(sub["version_number"] if sub else ""),
+            csv_safe_cell(sub["submitted_at"] if sub else ""),
+            csv_safe_cell("Yes" if (sub and sub["is_late"]) else ("No" if sub else "")),
+            csv_safe_cell(sub["evaluation_status"] if sub else "Not Submitted"),
+            csv_safe_cell(sub["marks"] if (sub and sub["marks"] is not None) else ""),
+            csv_safe_cell(asg["max_marks"]),
+            csv_safe_cell(sub["feedback"] if (sub and sub["feedback"]) else ""),
+        ])
+    filename = f"submission_report_{assignment_id}.csv"
+    return Response(buf.getvalue(), mimetype="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+# ---------------------------------------------------------------------------
+# 5. Submissions & Evaluation
+# ---------------------------------------------------------------------------
+
+@admin_bp.route("/submissions")
+@admin_required
+def submissions() -> Any:
+    db = database.get_db()
+    status_filter = (request.args.get("status") or "All").strip()
+    late_filter = (request.args.get("late") or "").strip()
+    assignment_filter = (request.args.get("assignment_id") or "").strip()
+
+    clauses = []
+    params: list[Any] = []
+    if status_filter in ("Submitted", "Under Review", "Evaluated", "Returned for Revision"):
+        clauses.append("sub.evaluation_status = ?")
+        params.append(status_filter)
+    elif status_filter == "awaiting":
+        clauses.append("sub.evaluation_status IN ('Submitted', 'Under Review')")
+    if late_filter == "1":
+        clauses.append("sub.is_late = 1")
+    if assignment_filter.isdigit():
+        clauses.append("sub.assignment_id = ?")
+        params.append(int(assignment_filter))
+
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    rows = db.execute(
+        f"""
+        SELECT sub.*, u.name AS student_name, u.usn AS student_usn, u.email AS student_email,
+               oa.title AS assignment_title, oa.max_marks, oa.deadline_date, oa.deadline_time,
+               s.name AS subject_name, s.code AS subject_code
+        FROM submissions sub
+        JOIN users u ON u.id = sub.student_id
+        JOIN official_assignments oa ON oa.id = sub.assignment_id
+        JOIN academic_subjects s ON s.id = oa.subject_id
+        {where}
+        ORDER BY
+            CASE sub.evaluation_status WHEN 'Submitted' THEN 1 WHEN 'Under Review' THEN 2 WHEN 'Returned for Revision' THEN 3 ELSE 4 END,
+            sub.submitted_at DESC, sub.id DESC
+        """,
+        params,
+    ).fetchall()
+
+    assignments_list = db.execute("SELECT id, title FROM official_assignments ORDER BY created_at DESC").fetchall()
+    return render_template(
+        "admin/submissions.html",
+        submissions=rows,
+        assignments=assignments_list,
+        filters={"status": status_filter, "late": late_filter, "assignment_id": assignment_filter},
+        format_file_size=format_file_size,
+        format_ist_display=format_ist_display,
+    )
+
+
+@admin_bp.route("/submissions/<int:submission_id>/download")
+@admin_required
+def download_submission(submission_id: int) -> Any:
+    db = database.get_db()
+    sub = db.execute("SELECT * FROM submissions WHERE id = ?", (submission_id,)).fetchone()
+    if sub is None:
+        abort(404)
+    path = _safe_folder_path("SUBMISSIONS_FOLDER", sub["stored_filename"])
+    if not path.is_file():
+        abort(404)
+    return send_file(
+        path,
+        as_attachment=True,
+        download_name=sub["original_filename"],
+        mimetype=sub["content_type"] or "application/octet-stream",
+    )
+
+
+@admin_bp.route("/submissions/<int:submission_id>/evaluate", methods=["POST"])
+@admin_required
+def evaluate_submission(submission_id: int) -> Any:
+    db = database.get_db()
+    sub = db.execute(
+        """
+        SELECT sub.*, oa.title AS assignment_title, oa.max_marks
+        FROM submissions sub
+        JOIN official_assignments oa ON oa.id = sub.assignment_id
+        WHERE sub.id = ?
+        """,
+        (submission_id,),
+    ).fetchone()
+    if sub is None:
+        abort(404)
+
+    eval_status = (request.form.get("evaluation_status") or "Evaluated").strip()
+    if eval_status not in ("Under Review", "Evaluated", "Returned for Revision"):
+        flash("Invalid evaluation status.", "error")
+        return redirect(url_for("admin.submissions"))
+
+    marks_raw = (request.form.get("marks") or "").strip()
+    feedback = (request.form.get("feedback") or "").strip()
+    marks_val: Optional[float] = None
+    if eval_status == "Evaluated":
+        try:
+            marks_val = float(marks_raw)
+            if marks_val < 0 or marks_val > float(sub["max_marks"]):
+                raise ValueError
+        except ValueError:
+            flash(f"Marks must be between 0 and {sub['max_marks']}.", "error")
+            return redirect(url_for("admin.submissions"))
+    elif marks_raw:
+        try:
+            marks_val = float(marks_raw)
+            if marks_val < 0 or marks_val > float(sub["max_marks"]):
+                marks_val = None
+        except ValueError:
+            marks_val = None
+
+    ts = now_ist_iso()
+    db.execute(
+        """
+        UPDATE submissions
+        SET evaluation_status = ?, marks = ?, feedback = ?, evaluated_by = ?, evaluated_at = ?
+        WHERE id = ?
+        """,
+        (eval_status, marks_val, feedback[:2000] or None, g.user["id"], ts, submission_id),
+    )
+    db.execute(
+        """
+        UPDATE assignment_recipients
+        SET progress_status = ?, updated_at = ?
+        WHERE assignment_id = ? AND student_id = ?
+        """,
+        (eval_status, ts, sub["assignment_id"], sub["student_id"]),
+    )
+
+    if eval_status == "Evaluated":
+        create_notification(
+            db,
+            int(sub["student_id"]),
+            "evaluation",
+            f"Evaluated: {sub['assignment_title']}",
+            f"Marks: {marks_val}/{sub['max_marks']}. " + (feedback[:120] if feedback else "Feedback available."),
+            dedupe_key=f"eval:{submission_id}:{ts}",
+            link_url=f"/my-assignments/{sub['assignment_id']}",
+        )
+    elif eval_status == "Returned for Revision":
+        create_notification(
+            db,
+            int(sub["student_id"]),
+            "revision",
+            f"Revision Requested: {sub['assignment_title']}",
+            feedback[:180] or "Your mentor returned this submission for revision.",
+            dedupe_key=f"rev:{submission_id}:{ts}",
+            link_url=f"/my-assignments/{sub['assignment_id']}",
+        )
+
+    log_audit(
+        db, g.user["id"], "ADMIN", f"submission_{eval_status.lower().replace(' ', '_')}", "submission",
+        f"Updated submission id={submission_id} for assignment '{sub['assignment_title']}' to {eval_status}.",
+        submission_id, request.remote_addr,
+    )
+    db.commit()
+    flash(f"Submission marked as {eval_status}.", "success")
+    next_url = request.form.get("next_url", "")
+    if next_url and next_url.startswith("/admin/"):
+        return redirect(next_url)
+    return redirect(url_for("admin.submissions"))
+
+
+# ---------------------------------------------------------------------------
+# 6. Announcements
+# ---------------------------------------------------------------------------
+
+@admin_bp.route("/announcements", methods=["GET", "POST"])
+@admin_required
+def announcements() -> Any:
+    db = database.get_db()
+    if request.method == "POST":
+        title = (request.form.get("title") or "").strip()
+        body = (request.form.get("body") or "").strip()
+        priority = (request.form.get("priority") or "Normal").strip()
+        target_mode = (request.form.get("target_mode") or "all").strip()
+        is_pinned = 1 if request.form.get("is_pinned") == "1" else 0
+        if not title or not body:
+            flash("Announcement title and message are required.", "error")
+            return redirect(url_for("admin.announcements"))
+        if priority not in ("Normal", "Important", "Urgent"):
+            priority = "Normal"
+        if target_mode not in ("all", "department", "semester", "section", "selected"):
+            target_mode = "all"
+
+        dept = (request.form.get("target_department") or "").strip() or None
+        sem_raw = (request.form.get("target_semester") or "").strip()
+        sem = int(sem_raw) if sem_raw.isdigit() else None
+        sec = (request.form.get("target_section") or "").strip() or None
+
+        cur = db.execute(
+            """
+            INSERT INTO announcements
+                (created_by, title, body, priority, target_type, target_department,
+                 target_semester, target_section, is_pinned, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Published', ?, ?)
+            """,
+            (g.user["id"], title[:160], body[:3000], priority, target_mode, dept, sem, sec, is_pinned, now_ist_iso(), now_ist_iso()),
+        )
+        ann_id = int(cur.lastrowid)
+        targets = _resolve_target_students(db, request.form)
+        for sid in targets:
+            db.execute(
+                "INSERT OR IGNORE INTO announcement_recipients (announcement_id, user_id) VALUES (?, ?)",
+                (ann_id, sid),
+            )
+            create_notification(
+                db, sid, "announcement",
+                f"Announcement: {title[:90]}",
+                body[:180],
+                dedupe_key=f"ann:{ann_id}:{sid}",
+                link_url="/announcements",
+            )
+        log_audit(
+            db, g.user["id"], "ADMIN", "announcement_published", "announcement",
+            f"Published announcement '{title}' to {len(targets)} student(s).", ann_id, request.remote_addr,
+        )
+        db.commit()
+        flash(f"Announcement published to {len(targets)} student(s).", "success")
+        return redirect(url_for("admin.announcements"))
+
+    rows = db.execute(
+        """
+        SELECT a.*,
+               (SELECT COUNT(*) FROM announcement_recipients ar WHERE ar.announcement_id = a.id) AS recipient_count,
+               (SELECT COUNT(*) FROM announcement_recipients ar WHERE ar.announcement_id = a.id AND ar.is_read = 1) AS read_count
+        FROM announcements a
+        ORDER BY a.is_pinned DESC, a.created_at DESC, a.id DESC
+        """
+    ).fetchall()
+    students_list = db.execute("SELECT id, name, usn, department, semester, section FROM users WHERE role = 'STUDENT' AND is_active = 1 ORDER BY LOWER(name)").fetchall()
+    departments = sorted({s["department"] for s in students_list if s["department"]})
+    sections = sorted({s["section"] for s in students_list if s["section"]})
+    return render_template("admin/announcements.html", announcements=rows, students_list=students_list, departments=departments, sections=sections)
+
+
+@admin_bp.route("/announcements/<int:ann_id>/toggle-pin", methods=["POST"])
+@admin_required
+def toggle_pin_announcement(ann_id: int) -> Any:
+    db = database.get_db()
+    row = db.execute("SELECT id, is_pinned FROM announcements WHERE id = ?", (ann_id,)).fetchone()
+    if row is None:
+        abort(404)
+    db.execute("UPDATE announcements SET is_pinned = ?, updated_at = ? WHERE id = ?", (0 if row["is_pinned"] else 1, now_ist_iso(), ann_id))
+    db.commit()
+    return redirect(url_for("admin.announcements"))
+
+
+@admin_bp.route("/announcements/<int:ann_id>/archive", methods=["POST"])
+@admin_required
+def archive_announcement(ann_id: int) -> Any:
+    db = database.get_db()
+    db.execute("UPDATE announcements SET status = 'Archived', updated_at = ? WHERE id = ?", (now_ist_iso(), ann_id))
+    db.commit()
+    flash("Announcement archived.", "success")
+    return redirect(url_for("admin.announcements"))
+
+
+# ---------------------------------------------------------------------------
+# 7. Mentor Analytics, Audit Log, Profile, Legacy Converter
+# ---------------------------------------------------------------------------
+
+@admin_bp.route("/analytics")
+@admin_required
+def analytics() -> Any:
+    db = database.get_db()
+    data = build_mentor_dashboard_data(db)
+    return render_template("admin/analytics.html", data=data)
+
+
+@admin_bp.route("/audit")
+@admin_required
+def audit_logs() -> Any:
+    db = database.get_db()
+    rows = db.execute(
+        """
+        SELECT al.*, u.name AS actor_name
+        FROM audit_logs al
+        LEFT JOIN users u ON u.id = al.actor_id
+        ORDER BY al.created_at DESC, al.id DESC
+        LIMIT 200
+        """
+    ).fetchall()
+    return render_template("admin/audit.html", logs=rows)
+
+
+@admin_bp.route("/profile", methods=["GET", "POST"])
+@admin_required
+def profile() -> Any:
+    db = database.get_db()
+    if request.method == "POST":
+        action = request.form.get("action") or "profile"
+        if action == "password":
+            current_pw = request.form.get("current_password") or ""
+            new_pw = request.form.get("new_password") or ""
+            confirm_pw = request.form.get("confirm_password") or ""
+            row = db.execute("SELECT password_hash FROM users WHERE id = ?", (g.user["id"],)).fetchone()
+            valid, _ = verify_password(row["password_hash"], current_pw)
+            if not valid:
+                flash("Current password is incorrect.", "error")
+                return redirect(url_for("admin.profile"))
+            ok, errs, _ = check_password_strength(new_pw)
+            if not ok:
+                for e in errs:
+                    flash(e, "error")
+                return redirect(url_for("admin.profile"))
+            if new_pw != confirm_pw:
+                flash("New passwords do not match.", "error")
+                return redirect(url_for("admin.profile"))
+            new_hash = hash_password(new_pw)
+            db.execute(
+                "UPDATE users SET password_hash = ?, session_version = session_version + 1, updated_at = ? WHERE id = ?",
+                (new_hash, now_ist_iso(), g.user["id"]),
+            )
+            new_ver = int(db.execute("SELECT session_version FROM users WHERE id = ?", (g.user["id"],)).fetchone()["session_version"])
+            session["session_version"] = new_ver
+            log_audit(db, g.user["id"], "ADMIN", "password_changed", "user", "Administrator changed account password.", g.user["id"], request.remote_addr)
+            db.commit()
+            flash("Password updated securely with Argon2id.", "success")
+            return redirect(url_for("admin.profile"))
+
+        name = (request.form.get("name") or "").strip()
+        dept = (request.form.get("department") or "").strip()
+        if not name:
+            flash("Display name is required.", "error")
+        else:
+            db.execute("UPDATE users SET name = ?, department = ?, updated_at = ? WHERE id = ?", (name[:100], dept[:80] or None, now_ist_iso(), g.user["id"]))
+            db.commit()
+            flash("Mentor profile updated.", "success")
+        return redirect(url_for("admin.profile"))
+
+    user = db.execute(
+        "SELECT id, name, email, role, department, last_login_at, created_at FROM users WHERE id = ?",
+        (g.user["id"],),
+    ).fetchone()
+    return render_template("admin/profile.html", profile=user)
+
+
+@admin_bp.route("/legacy")
+@admin_required
+def legacy_records() -> Any:
+    """View legacy V1.0 personal subjects/assignments privately (never auto-published)."""
+    db = database.get_db()
+    subjects = db.execute("SELECT * FROM subjects WHERE user_id = ? ORDER BY LOWER(subject_name)", (g.user["id"],)).fetchall()
+    assignments = db.execute(
+        """
+        SELECT a.*, s.subject_name, s.subject_code
+        FROM assignments a JOIN subjects s ON s.id = a.subject_id
+        WHERE a.user_id = ? ORDER BY a.due_date DESC
+        """,
+        (g.user["id"],),
+    ).fetchall()
+    official_subjects = db.execute("SELECT id, name, code FROM academic_subjects WHERE status = 'Active' ORDER BY LOWER(name)").fetchall()
+    return render_template("admin/legacy.html", subjects=subjects, assignments=assignments, official_subjects=official_subjects)
+
+
+@admin_bp.route("/legacy/convert-subject/<int:subject_id>", methods=["POST"])
+@admin_required
+def convert_legacy_subject(subject_id: int) -> Any:
+    db = database.get_db()
+    subj = db.execute("SELECT * FROM subjects WHERE id = ? AND user_id = ?", (subject_id, g.user["id"])).fetchone()
+    if subj is None:
+        abort(404)
+    code = (subj["subject_code"] or subj["subject_name"][:8]).strip().upper()
+    try:
+        db.execute(
+            "INSERT INTO academic_subjects (name, code, status, created_by, created_at, updated_at) VALUES (?, ?, 'Active', ?, ?, ?)",
+            (subj["subject_name"], code[:30], g.user["id"], now_ist_iso(), now_ist_iso()),
+        )
+        db.commit()
+        flash(f"Converted '{subj['subject_name']}' into an official institutional subject.", "success")
+    except sqlite3.IntegrityError:
+        flash(f"An official subject with code '{code}' already exists.", "error")
+    return redirect(url_for("admin.legacy_records"))
+
+
+@admin_bp.route("/legacy/convert-assignment/<int:assignment_id>", methods=["POST"])
+@admin_required
+def convert_legacy_assignment(assignment_id: int) -> Any:
+    db = database.get_db()
+    a = db.execute("SELECT * FROM assignments WHERE id = ? AND user_id = ?", (assignment_id, g.user["id"])).fetchone()
+    if a is None:
+        abort(404)
+    try:
+        target_sid = int(request.form.get("target_subject_id") or "0")
+    except ValueError:
+        flash("Select a target official subject.", "error")
+        return redirect(url_for("admin.legacy_records"))
+    ts = now_ist_iso()
+    cur = db.execute(
+        """
+        INSERT INTO official_assignments
+            (subject_id, created_by, title, description, priority, assigned_date, deadline_date,
+             deadline_time, max_marks, estimated_minutes, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, '23:59', 100, ?, 'Draft', ?, ?)
+        """,
+        (target_sid, g.user["id"], a["title"], a["description"], a["priority"], today_ist().isoformat(), a["due_date"], a["estimated_minutes"], ts, ts),
+    )
+    db.commit()
+    flash("Copied legacy task as an official DRAFT assignment. Review before publishing!", "success")
+    return redirect(url_for("admin.edit_assignment", assignment_id=cur.lastrowid))

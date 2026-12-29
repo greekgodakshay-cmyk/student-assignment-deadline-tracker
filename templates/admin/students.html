@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}Students &mdash; Mentor Portal{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs" aria-label="Breadcrumb"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / Students</nav>
+        <h1>Student Directory</h1>
+        <p class="muted">Track enrollment, academic completion, overdue work, and account access ({{ total_count }} matching).</p>
+    </div>
+</div>
+
+<section class="card section-card">
+    <form method="get" action="{{ url_for('admin.students') }}" class="filter-bar">
+        <input type="search" name="q" value="{{ filters.q }}" placeholder="Search name, USN, or email..." class="search-grow">
+        <select name="department">
+            <option value="">All Branches</option>
+            {% for d in departments %}<option value="{{ d }}" {% if filters.department == d %}selected{% endif %}>{{ d }}</option>{% endfor %}
+        </select>
+        <select name="semester">
+            <option value="">All Semesters</option>
+            {% for s in range(1, 9) %}<option value="{{ s }}" {% if filters.semester == s|string %}selected{% endif %}>Sem {{ s }}</option>{% endfor %}
+        </select>
+        <select name="section">
+            <option value="">All Sections</option>
+            {% for sec in sections %}<option value="{{ sec }}" {% if filters.section == sec %}selected{% endif %}>{{ sec }}</option>{% endfor %}
+        </select>
+        <select name="subject_id">
+            <option value="">All Subjects</option>
+            {% for subj in subjects %}<option value="{{ subj.id }}" {% if filters.subject_id == subj.id|string %}selected{% endif %}>{{ subj.code }} &mdash; {{ subj.name }}</option>{% endfor %}
+        </select>
+        <select name="completion">
+            <option value="">Any Completion</option>
+            <option value="attention" {% if filters.completion == 'attention' %}selected{% endif %}>Needs Attention</option>
+            <option value="low" {% if filters.completion == 'low' %}selected{% endif %}>&lt; 50%</option>
+            <option value="mid" {% if filters.completion == 'mid' %}selected{% endif %}>50% &ndash; 79%</option>
+            <option value="high" {% if filters.completion == 'high' %}selected{% endif %}>&ge; 80%</option>
+        </select>
+        <select name="sort">
+            <option value="name" {% if filters.sort == 'name' %}selected{% endif %}>Sort: Name</option>
+            <option value="completion_desc" {% if filters.sort == 'completion_desc' %}selected{% endif %}>Completion High&rarr;Low</option>
+            <option value="completion_asc" {% if filters.sort == 'completion_asc' %}selected{% endif %}>Completion Low&rarr;High</option>
+            <option value="overdue" {% if filters.sort == 'overdue' %}selected{% endif %}>Most Overdue</option>
+            <option value="recent" {% if filters.sort == 'recent' %}selected{% endif %}>Recent Login</option>
+        </select>
+        <button type="submit" class="btn btn-primary btn-sm">Apply</button>
+        <a href="{{ url_for('admin.students') }}" class="btn btn-outline btn-sm">Reset</a>
+    </form>
+</section>
+
+<section class="card section-card">
+    {% if students %}
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Student</th>
+                        <th>Academic</th>
+                        <th>Subjects</th>
+                        <th>Submitted / Total</th>
+                        <th>Overdue</th>
+                        <th>Completion</th>
+                        <th>Last Login</th>
+                        <th>Status</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for st in students %}
+                    <tr>
+                        <td>
+                            <a href="{{ url_for('admin.student_detail', student_id=st.id) }}" class="table-title-link">{{ st.name }}</a>
+                            <div class="muted small-text">{{ st.usn or 'No USN' }} &middot; {{ st.email }}</div>
+                        </td>
+                        <td class="small-text">{{ st.department or '—' }} {% if st.semester %}&middot; Sem {{ st.semester }}{% endif %} {% if st.section %}({{ st.section }}){% endif %}</td>
+                        <td class="tabular-num">{{ st.enrolled_subjects }}</td>
+                        <td class="tabular-num">{{ st.submitted }} / {{ st.total_assigned }}</td>
+                        <td class="tabular-num {% if st.overdue > 0 %}overdue-text{% endif %}">{{ st.overdue }}</td>
+                        <td class="min-w-120">
+                            <div class="tabular-num small-text">{{ st.completion_pct }}%</div>
+                            <div class="progress-track"><div class="progress-fill" style="width: {{ st.completion_pct }}%;"></div></div>
+                        </td>
+                        <td class="small-text tabular-num">{{ st.last_login_at | ist_datetime if st.last_login_at else 'Never' }}</td>
+                        <td><span class="badge {{ 'badge-status-completed' if st.is_active else 'badge-overdue' }}">{{ 'Active' if st.is_active else 'Disabled' }}</span></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if total_pages > 1 %}
+        <div class="pagination-bar">
+            {% if page > 1 %}<a href="{{ url_for('admin.students', page=page-1, **filters) }}" class="btn btn-outline btn-sm">&larr; Prev</a>{% endif %}
+            <span class="muted tabular-num">Page {{ page }} of {{ total_pages }}</span>
+            {% if page < total_pages %}<a href="{{ url_for('admin.students', page=page+1, **filters) }}" class="btn btn-outline btn-sm">Next &rarr;</a>{% endif %}
+        </div>
+        {% endif %}
+    {% else %}
+        <p class="empty-state">No students match the selected filters.</p>
+    {% endif %}
+</section>
+{% endblock %}

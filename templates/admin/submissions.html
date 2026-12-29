@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Submissions &amp; Evaluation &mdash; Mentor Portal{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / Submissions</nav>
+        <h1>Submissions &amp; Evaluation Queue</h1>
+        <p class="muted">Download student documents, award marks, return for revision, and publish feedback.</p>
+    </div>
+</div>
+
+<section class="card section-card">
+    <form method="get" action="{{ url_for('admin.submissions') }}" class="filter-bar">
+        <select name="status">
+            <option value="All" {% if filters.status == 'All' %}selected{% endif %}>All Statuses</option>
+            <option value="awaiting" {% if filters.status == 'awaiting' %}selected{% endif %}>Awaiting Evaluation</option>
+            <option value="Submitted" {% if filters.status == 'Submitted' %}selected{% endif %}>Submitted</option>
+            <option value="Under Review" {% if filters.status == 'Under Review' %}selected{% endif %}>Under Review</option>
+            <option value="Evaluated" {% if filters.status == 'Evaluated' %}selected{% endif %}>Evaluated</option>
+            <option value="Returned for Revision" {% if filters.status == 'Returned for Revision' %}selected{% endif %}>Returned for Revision</option>
+        </select>
+        <select name="assignment_id">
+            <option value="">All Assignments</option>
+            {% for a in assignments %}<option value="{{ a.id }}" {% if filters.assignment_id == a.id|string %}selected{% endif %}>{{ a.title }}</option>{% endfor %}
+        </select>
+        <label class="check-row"><input type="checkbox" name="late" value="1" {% if filters.late == '1' %}checked{% endif %}> Late only</label>
+        <button type="submit" class="btn btn-primary btn-sm">Apply</button>
+    </form>
+</section>
+
+<section class="card section-card">
+    {% if submissions %}
+        <div class="table-wrap">
+            <table>
+                <thead><tr><th>Student</th><th>Assignment</th><th>File</th><th>Submitted (IST)</th><th>Evaluate</th></tr></thead>
+                <tbody>
+                    {% for sub in submissions %}
+                    <tr>
+                        <td>
+                            <a href="{{ url_for('admin.student_detail', student_id=sub.student_id) }}" class="table-title-link">{{ sub.student_name }}</a>
+                            <div class="muted small-text">{{ sub.student_usn or sub.student_email }}</div>
+                        </td>
+                        <td>
+                            <a href="{{ url_for('admin.assignment_detail', assignment_id=sub.assignment_id) }}">{{ sub.assignment_title }}</a>
+                            <div class="muted small-text">{{ sub.subject_code }} &middot; Max {{ sub.max_marks }}</div>
+                        </td>
+                        <td>
+                            <a href="{{ url_for('admin.download_submission', submission_id=sub.id) }}" class="btn btn-outline btn-sm">v{{ sub.version_number }} {{ sub.file_type }} ({{ format_file_size(sub.file_size) }})</a>
+                            {% if sub.student_remarks %}<div class="muted small-text">Note: {{ sub.student_remarks }}</div>{% endif %}
+                        </td>
+                        <td class="small-text tabular-num">
+                            {{ format_ist_display(sub.submitted_at) }}
+                            {% if sub.is_late %}<div><span class="badge badge-overdue">Submitted Late</span></div>{% endif %}
+                        </td>
+                        <td>
+                            <form action="{{ url_for('admin.evaluate_submission', submission_id=sub.id) }}" method="post" class="eval-inline-form">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <select name="evaluation_status">
+                                    {% for st in ['Under Review', 'Evaluated', 'Returned for Revision'] %}
+                                        <option value="{{ st }}" {% if sub.evaluation_status == st %}selected{% endif %}>{{ st }}</option>
+                                    {% endfor %}
+                                </select>
+                                <input type="number" name="marks" step="0.5" min="0" max="{{ sub.max_marks }}" value="{{ sub.marks if sub.marks is not none else '' }}" placeholder="Marks" class="w-80">
+                                <input type="text" name="feedback" value="{{ sub.feedback or '' }}" placeholder="Feedback...">
+                                <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                            </form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="empty-state">No submissions match this filter.</p>
+    {% endif %}
+</section>
+{% endblock %}

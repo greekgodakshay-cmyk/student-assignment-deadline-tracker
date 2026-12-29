@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Edit' if mode == 'edit' else 'Create' }} Assignment &mdash; Mentor Portal{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / <a href="{{ url_for('admin.assignments') }}">Assignments</a> / {{ 'Edit' if mode == 'edit' else 'Create' }}</nav>
+        <h1>{{ 'Edit Official Assignment' if mode == 'edit' else 'Create Official Assignment' }}</h1>
+    </div>
+</div>
+
+<section class="card section-card">
+    <form method="post" enctype="multipart/form-data" class="stack-form" data-prevent-double-submit>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="form-grid-2">
+            <div class="form-group"><label>Assignment Title *</label><input type="text" name="title" required maxlength="160" value="{{ assignment.title if assignment else '' }}" placeholder="e.g., Lab 3: ER Diagram &amp; Normalization"></div>
+            <div class="form-group"><label>Official Subject *</label>
+                <select name="subject_id" required>
+                    <option value="">Select subject...</option>
+                    {% for s in subjects %}<option value="{{ s.id }}" {% if assignment and assignment.subject_id == s.id %}selected{% endif %}>{{ s.code }} &mdash; {{ s.name }}</option>{% endfor %}
+                </select>
+            </div>
+        </div>
+        <div class="form-group"><label>Description</label><textarea name="description" rows="2" placeholder="Overview of the assignment objectives...">{{ assignment.description or '' if assignment else '' }}</textarea></div>
+        <div class="form-group"><label>Submission Instructions</label><textarea name="instructions" rows="3" placeholder="Step-by-step instructions, naming convention, rubric hints...">{{ assignment.instructions or '' if assignment else '' }}</textarea></div>
+        <div class="form-grid-2">
+            <div class="form-group"><label>Reference Material Notes / Local Links</label><input type="text" name="reference_material" value="{{ assignment.reference_material or '' if assignment else '' }}" placeholder="Chapter / Slide reference"></div>
+            <div class="form-group"><label>Optional Attachment (PDF/DOCX/TXT/PPTX/XLSX, max 20 MB)</label><input type="file" name="attachment" accept=".pdf,.docx,.txt,.pptx,.xlsx"></div>
+        </div>
+        <div class="form-grid-3">
+            <div class="form-group"><label>Assigned Date</label><input type="date" name="assigned_date" value="{{ assignment.assigned_date if assignment else today_iso }}"></div>
+            <div class="form-group"><label>Deadline Date *</label><input type="date" name="deadline_date" required value="{{ assignment.deadline_date if assignment else today_iso }}"></div>
+            <div class="form-group"><label>Deadline Time (IST)</label><input type="time" name="deadline_time" value="{{ assignment.deadline_time if assignment else '23:59' }}"></div>
+        </div>
+        <div class="form-grid-3">
+            <div class="form-group"><label>Priority</label>
+                <select name="priority">{% for p in ['Low','Medium','High'] %}<option value="{{ p }}" {% if assignment and assignment.priority == p %}selected{% elif not assignment and p == 'Medium' %}selected{% endif %}>{{ p }}</option>{% endfor %}</select>
+            </div>
+            <div class="form-group"><label>Maximum Marks *</label><input type="number" name="max_marks" step="0.5" min="1" max="1000" required value="{{ assignment.max_marks if assignment else 100 }}"></div>
+            <div class="form-group"><label>Estimated Time (minutes)</label><input type="number" name="estimated_minutes" min="0" max="6000" value="{{ assignment.estimated_minutes if assignment else 60 }}"></div>
+        </div>
+        <div class="form-grid-3">
+            <label class="check-row"><input type="checkbox" name="allow_late" value="1" {% if not assignment or assignment.allow_late %}checked{% endif %}> Allow late submissions</label>
+            <label class="check-row"><input type="checkbox" name="allow_resubmission" value="1" {% if not assignment or assignment.allow_resubmission %}checked{% endif %}> Allow resubmission</label>
+            <div class="form-group"><label>Target Recipients</label>
+                <select name="target_mode">
+                    <option value="enrolled">All students enrolled in this subject</option>
+                    <option value="all">All active students</option>
+                    <option value="selected">Selected students below</option>
+                </select>
+            </div>
+        </div>
+        <details class="enroll-details">
+            <summary class="btn btn-outline btn-sm">Pick Specific Students (optional)</summary>
+            <div class="checkbox-scroll">
+                {% for st in students_list %}
+                <label class="check-row"><input type="checkbox" name="student_ids" value="{{ st.id }}"> {{ st.name }} <span class="muted small-text">{{ st.usn or st.email }}</span></label>
+                {% endfor %}
+            </div>
+        </details>
+        <div class="page-actions">
+            <button type="submit" name="action" value="publish" class="btn btn-primary">Publish &amp; Notify Students</button>
+            <button type="submit" name="action" value="draft" class="btn btn-outline">Save as Draft</button>
+            {% if mode == 'edit' %}<button type="submit" name="action" value="keep" class="btn btn-outline">Update (Keep Status)</button>{% endif %}
+            <a href="{{ url_for('admin.assignments') }}" class="btn btn-outline">Cancel</a>
+        </div>
+    </form>
+</section>
+{% endblock %}

@@ -1,23 +1,13 @@
 {% extends "base.html" %}
-{% block title %}Login &mdash; Student Assignment Tracker{% endblock %}
+{% block title %}{{ auth_label }} &mdash; Student Assignment Tracker{% endblock %}
 {% block body_class %}auth-page{% endblock %}
 
 {% block content %}
 <section class="auth-shell">
     <div class="auth-showcase">
-        <div class="radar-stage" aria-hidden="true">
-            <svg class="radar-rings" viewBox="0 0 280 280" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <circle cx="140" cy="140" r="126" stroke="rgba(255, 255, 255, 0.08)" stroke-width="1" />
-                <circle cx="140" cy="140" r="94" stroke="rgba(255, 255, 255, 0.11)" stroke-width="1" stroke-dasharray="3 5" />
-                <circle cx="140" cy="140" r="64" stroke="rgba(201, 164, 76, 0.28)" stroke-width="1" />
-                <line x1="140" y1="14" x2="140" y2="266" stroke="rgba(255, 255, 255, 0.06)" stroke-width="1" />
-                <line x1="14" y1="140" x2="266" y2="140" stroke="rgba(255, 255, 255, 0.06)" stroke-width="1" />
-            </svg>
-            <div class="radar-sweep"></div>
-            <span class="radar-ping ping-1"></span>
-            <span class="radar-ping ping-2"></span>
-            <span class="radar-ping ping-3"></span>
-            <div class="radar-logo-core">
+        <div class="auth-scanner-stage" data-auth-scanner data-scanner-state="idle" aria-label="Interactive 3D authentication scanner visual">
+            <canvas class="auth-scanner-canvas" data-auth-scanner-canvas width="280" height="280" role="img" aria-label="Floating 3D digital identity shield surrounded by rotating brushed-gold scanning rings"></canvas>
+            <div class="auth-scanner-fallback" aria-hidden="true">
                 <img
                     src="{{ url_for('static', filename='images/logo-radar-transparent.png', v='3') }}"
                     alt="Student Assignment Tracker logo"
@@ -27,19 +17,23 @@
                 >
             </div>
         </div>
+        <div class="scanner-status-pill" aria-live="polite">
+            <span class="scanner-status-dot" aria-hidden="true"></span>
+            <span data-scanner-status>Encrypted Local Channel</span>
+        </div>
         <div class="auth-showcase-copy">
             <h2 class="auth-brand-heading">Assignment Tracker</h2>
-            <p class="auth-brand-sub">Keep every subject, milestone, and submission deadline clearly on your radar.</p>
+            <p class="auth-brand-sub">Unified institutional workspace for mentors and students &mdash; keep every subject, submission, and deadline on your radar.</p>
         </div>
     </div>
 
-    <div class="card auth-card">
+    <div class="card auth-card" data-tilt-card>
         <div class="card-header">
-            <h1>Student Login</h1>
-            <p class="muted">Sign in to manage your subjects, assignments, and deadlines.</p>
+            <h1>Student {{ auth_label }}</h1>
+            <p class="muted">{{ auth_label }} with your registered account. Role-based access is assigned automatically.</p>
         </div>
 
-        <form action="{{ url_for('login') }}" method="post" class="stack-form" data-validate="login" novalidate>
+        <form action="{{ url_for('login') }}" method="post" class="stack-form" data-validate="login" data-prevent-double-submit novalidate>
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
             <div class="form-group">
@@ -51,27 +45,30 @@
                     value="{{ form_data.email }}"
                     required
                     autocomplete="email"
-                    placeholder="student@college.edu"
+                    placeholder="you@gmail.com"
                 >
             </div>
 
             <div class="form-group">
                 <label for="login-password">Password</label>
-                <input
-                    type="password"
-                    id="login-password"
-                    name="password"
-                    required
-                    autocomplete="current-password"
-                    placeholder="Enter your password"
-                >
+                <div class="password-field-wrap">
+                    <input
+                        type="password"
+                        id="login-password"
+                        name="password"
+                        required
+                        autocomplete="current-password"
+                        placeholder="Enter your password"
+                    >
+                    <button type="button" class="pw-toggle-btn" data-toggle-password="login-password" aria-label="Show password">Show</button>
+                </div>
             </div>
 
-            <button type="submit" class="btn btn-primary btn-block">Login</button>
+            <button type="submit" class="btn btn-primary btn-block">{{ auth_label }}</button>
         </form>
 
         <p class="auth-switch">
-            Don't have an account?
+            New student?
             <a href="{{ url_for('register') }}">Create a student account</a>
         </p>
     </div>

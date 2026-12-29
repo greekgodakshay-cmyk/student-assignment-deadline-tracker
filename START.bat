@@ -8,7 +8,8 @@ set "APP_DIR=%~dp0"
 if "%APP_DIR:~-1%"=="\" set "APP_DIR=%APP_DIR:~0,-1%"
 
 set "PYTHON_EXE=%APP_DIR%\.venv\Scripts\python.exe"
-set "APP_SCRIPT=%APP_DIR%\app.py"
+set "APP_SCRIPT=%APP_DIR%\serve.py"
+if not exist "%APP_SCRIPT%" set "APP_SCRIPT=%APP_DIR%\app.py"
 set "APP_URL=http://127.0.0.1:5000"
 set "HEALTH_URL=http://127.0.0.1:5000/login"
 set "SAT_APP_DIR=%APP_DIR%"
@@ -59,8 +60,8 @@ if "%CHECK_CODE%"=="20" (
     exit /b 1
 )
 
-echo Starting Flask server in a visible console window...
-start "Student Assignment Tracker Server" /D "%APP_DIR%" cmd /S /k "title Student Assignment Tracker Server & echo ================================================== & echo   Student Assignment Tracker - Local Flask Server & echo   URL: %APP_URL% & echo   Press Ctrl+C or run STOP.bat to stop the server. & echo ================================================== & echo. & "%PYTHON_EXE%" app.py"
+echo Starting Student Assignment Tracker V2.0 (Waitress WSGI) in a visible console window...
+start "Student Assignment Tracker Server" /D "%APP_DIR%" cmd /S /k "title Student Assignment Tracker Server & "%PYTHON_EXE%" serve.py"
 
 echo Waiting for server to become ready at %APP_URL% ...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^

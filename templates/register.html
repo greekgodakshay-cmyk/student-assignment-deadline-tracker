@@ -5,19 +5,9 @@
 {% block content %}
 <section class="auth-shell">
     <div class="auth-showcase">
-        <div class="radar-stage" aria-hidden="true">
-            <svg class="radar-rings" viewBox="0 0 280 280" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <circle cx="140" cy="140" r="126" stroke="rgba(255, 255, 255, 0.08)" stroke-width="1" />
-                <circle cx="140" cy="140" r="94" stroke="rgba(255, 255, 255, 0.11)" stroke-width="1" stroke-dasharray="3 5" />
-                <circle cx="140" cy="140" r="64" stroke="rgba(201, 164, 76, 0.28)" stroke-width="1" />
-                <line x1="140" y1="14" x2="140" y2="266" stroke="rgba(255, 255, 255, 0.06)" stroke-width="1" />
-                <line x1="14" y1="140" x2="266" y2="140" stroke="rgba(255, 255, 255, 0.06)" stroke-width="1" />
-            </svg>
-            <div class="radar-sweep"></div>
-            <span class="radar-ping ping-1"></span>
-            <span class="radar-ping ping-2"></span>
-            <span class="radar-ping ping-3"></span>
-            <div class="radar-logo-core">
+        <div class="auth-scanner-stage" data-auth-scanner data-scanner-state="idle" aria-label="Interactive 3D authentication scanner visual">
+            <canvas class="auth-scanner-canvas" data-auth-scanner-canvas width="280" height="280" role="img" aria-label="Floating 3D digital identity shield surrounded by rotating brushed-gold scanning rings"></canvas>
+            <div class="auth-scanner-fallback" aria-hidden="true">
                 <img
                     src="{{ url_for('static', filename='images/logo-radar-transparent.png', v='3') }}"
                     alt="Student Assignment Tracker logo"
@@ -27,80 +17,89 @@
                 >
             </div>
         </div>
+        <div class="scanner-status-pill" aria-live="polite">
+            <span class="scanner-status-dot" aria-hidden="true"></span>
+            <span data-scanner-status>Encrypted Local Channel</span>
+        </div>
         <div class="auth-showcase-copy">
             <h2 class="auth-brand-heading">Assignment Tracker</h2>
-            <p class="auth-brand-sub">Organize coursework by subject, prioritize urgent work, and never miss a due date.</p>
+            <p class="auth-brand-sub">Create your student account to receive official assignments, submit documents securely, and monitor academic deadlines.</p>
         </div>
     </div>
 
-    <div class="card auth-card">
+    <div class="card auth-card auth-card-wide">
         <div class="card-header">
             <h1>Create Student Account</h1>
-            <p class="muted">Register to track your coursework and upcoming deadlines.</p>
+            <p class="muted">Public registration creates student accounts only. Use a permitted email domain (no <code>.in</code>, <code>.gov</code>, <code>.ac.in</code>, <code>.co.in</code>).</p>
         </div>
 
-        <form action="{{ url_for('register') }}" method="post" class="stack-form" data-validate="register" novalidate>
+        <form action="{{ url_for('register') }}" method="post" class="stack-form" data-validate="register" data-prevent-double-submit novalidate>
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
-            <div class="form-group">
-                <label for="reg-name">Full Name</label>
-                <input
-                    type="text"
-                    id="reg-name"
-                    name="name"
-                    value="{{ form_data.name }}"
-                    maxlength="100"
-                    required
-                    autocomplete="name"
-                    placeholder="e.g., Asha Nair"
-                >
+            <div class="form-grid-2">
+                <div class="form-group">
+                    <label for="reg-name">Full Name *</label>
+                    <input type="text" id="reg-name" name="name" value="{{ form_data.name }}" maxlength="100" required autocomplete="name" placeholder="e.g., Asha Nair">
+                </div>
+                <div class="form-group">
+                    <label for="reg-usn">USN / Student ID</label>
+                    <input type="text" id="reg-usn" name="usn" value="{{ form_data.usn }}" maxlength="30" placeholder="e.g., 1RV23CS001">
+                </div>
             </div>
 
             <div class="form-group">
-                <label for="reg-email">Email Address</label>
-                <input
-                    type="email"
-                    id="reg-email"
-                    name="email"
-                    value="{{ form_data.email }}"
-                    required
-                    autocomplete="email"
-                    placeholder="student@college.edu"
-                >
+                <label for="reg-email">Email Address *</label>
+                <input type="email" id="reg-email" name="email" value="{{ form_data.email }}" required autocomplete="email" placeholder="student@gmail.com">
+                <small class="field-hint" id="email-policy-hint">Offline syntax &amp; domain policy checked automatically.</small>
             </div>
 
-            <div class="form-group">
-                <label for="reg-password">Password</label>
-                <input
-                    type="password"
-                    id="reg-password"
-                    name="password"
-                    minlength="8"
-                    required
-                    autocomplete="new-password"
-                    placeholder="Minimum 8 characters"
-                >
+            <div class="form-grid-3">
+                <div class="form-group">
+                    <label for="reg-dept">Branch / Dept</label>
+                    <input type="text" id="reg-dept" name="department" value="{{ form_data.department }}" maxlength="80" placeholder="e.g., CSE">
+                </div>
+                <div class="form-group">
+                    <label for="reg-sem">Semester</label>
+                    <select id="reg-sem" name="semester">
+                        <option value="">Select</option>
+                        {% for s in range(1, 9) %}
+                            <option value="{{ s }}" {% if form_data.semester == s|string %}selected{% endif %}>Sem {{ s }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="reg-sec">Section</label>
+                    <input type="text" id="reg-sec" name="section" value="{{ form_data.section }}" maxlength="20" placeholder="e.g., A">
+                </div>
             </div>
 
-            <div class="form-group">
-                <label for="reg-confirm">Confirm Password</label>
-                <input
-                    type="password"
-                    id="reg-confirm"
-                    name="confirm_password"
-                    minlength="8"
-                    required
-                    autocomplete="new-password"
-                    placeholder="Re-enter your password"
-                >
+            <div class="form-grid-2">
+                <div class="form-group">
+                    <label for="reg-password">Password *</label>
+                    <div class="password-field-wrap">
+                        <input type="password" id="reg-password" name="password" minlength="8" required autocomplete="new-password" placeholder="Min 8 characters" data-strength-input>
+                        <button type="button" class="pw-toggle-btn" data-toggle-password="reg-password" aria-label="Show password">Show</button>
+                    </div>
+                    <div class="pw-strength-meter" aria-live="polite">
+                        <div class="pw-strength-bar"><span id="pw-strength-fill"></span></div>
+                        <span class="pw-strength-label" id="pw-strength-label"></span>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label for="reg-confirm">Confirm Password *</label>
+                    <div class="password-field-wrap">
+                        <input type="password" id="reg-confirm" name="confirm_password" minlength="8" required autocomplete="new-password" placeholder="Re-enter">
+                        <button type="button" class="pw-toggle-btn" data-toggle-password="reg-confirm" aria-label="Show password">Show</button>
+                    </div>
+                </div>
             </div>
 
-            <button type="submit" class="btn btn-primary btn-block">Create Account</button>
+            <button type="submit" class="btn btn-primary btn-block">Create Student Account</button>
         </form>
 
         <p class="auth-switch">
             Already registered?
-            <a href="{{ url_for('login') }}">Sign in here</a>
+            <a href="{{ url_for('login') }}">{{ auth_label }} here</a>
         </p>
     </div>
 </section>

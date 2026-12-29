@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Audit Log &mdash; Mentor Portal{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / Audit Log</nav>
+        <h1>Institutional Audit Trail</h1>
+        <p class="muted">Security and academic event history. Never records passwords, hashes, financial values, or file contents.</p>
+    </div>
+</div>
+
+<section class="card section-card">
+    {% if logs %}
+        <div class="table-wrap">
+            <table>
+                <thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Summary</th><th>IP</th></tr></thead>
+                <tbody>
+                    {% for log in logs %}
+                    <tr>
+                        <td class="tabular-num small-text">{{ log.created_at }}</td>
+                        <td>{{ log.actor_name or 'System' }} <span class="subject-code-tag">{{ log.actor_role }}</span></td>
+                        <td><code>{{ log.action }}</code></td>
+                        <td>{{ log.summary }}</td>
+                        <td class="small-text muted">{{ log.ip_address or '—' }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="empty-state">No audit records recorded yet.</p>
+    {% endif %}
+</section>
+{% endblock %}

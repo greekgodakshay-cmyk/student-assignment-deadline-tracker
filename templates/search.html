@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}Global Search &mdash; Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1>Global Academic Search</h1>
+        <p class="muted">Search across subjects, assignments, announcements{% if is_admin %}, and students{% endif %}.</p>
+    </div>
+</div>
+
+<section class="card section-card">
+    <form action="{{ url_for('student_v2.global_search') }}" method="get" class="filter-bar">
+        <input type="search" name="q" value="{{ query }}" placeholder="Search by title, subject code, USN, or keyword..." class="search-grow" autofocus>
+        <button type="submit" class="btn btn-primary">Search</button>
+    </form>
+</section>
+
+{% if query %}
+    {% if is_admin and results.students %}
+    <section class="card section-card">
+        <h2>Students ({{ results.students|length }})</h2>
+        <div class="table-wrap"><table><tbody>
+            {% for st in results.students %}
+            <tr>
+                <td><a href="{{ url_for('admin.student_detail', student_id=st.id) }}" class="table-title-link">{{ st.name }}</a></td>
+                <td class="tabular-num">{{ st.usn or '—' }}</td>
+                <td>{{ st.email }}</td>
+                <td>{{ st.department or '—' }} {% if st.semester %}&middot; Sem {{ st.semester }}{% endif %} {% if st.section %}{{ st.section }}{% endif %}</td>
+            </tr>
+            {% endfor %}
+        </tbody></table></div>
+    </section>
+    {% endif %}
+
+    {% if results.official_subjects %}
+    <section class="card section-card">
+        <h2>Official Subjects ({{ results.official_subjects|length }})</h2>
+        <ul class="compact-list">
+            {% for s in results.official_subjects %}
+            <li><strong>{{ s.name }}</strong> <span class="subject-code-tag">{{ s.code }}</span></li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+
+    {% if results.official_assignments %}
+    <section class="card section-card">
+        <h2>Official Assignments ({{ results.official_assignments|length }})</h2>
+        <ul class="compact-list">
+            {% for a in results.official_assignments %}
+            <li>
+                <a href="{{ url_for('admin.assignment_detail', assignment_id=a.id) if is_admin else url_for('student_v2.my_assignment_detail', assignment_id=a.id) }}" class="table-title-link">{{ a.title }}</a>
+                <span class="muted"> &middot; {{ a.subject_name }} &middot; Due {{ a.deadline_date }}</span>
+            </li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+
+    {% if results.announcements %}
+    <section class="card section-card">
+        <h2>Announcements ({{ results.announcements|length }})</h2>
+        <ul class="compact-list">
+            {% for ann in results.announcements %}
+            <li><strong>{{ ann.title }}</strong> <span class="badge badge-priority-{{ 'high' if ann.priority == 'Urgent' else ('medium' if ann.priority == 'Important' else 'low') }}">{{ ann.priority }}</span></li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+
+    {% if not is_admin and results.personal_assignments %}
+    <section class="card section-card">
+        <h2>Personal Tasks ({{ results.personal_assignments|length }})</h2>
+        <ul class="compact-list">
+            {% for a in results.personal_assignments %}
+            <li><a href="{{ url_for('assignment_detail', assignment_id=a.id) }}" class="table-title-link">{{ a.title }}</a> <span class="muted">&middot; {{ a.subject_name }} &middot; Due {{ a.due_date }}</span></li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+
+    {% if not (results.students or results.official_subjects or results.official_assignments or results.announcements or results.personal_assignments) %}
+        <section class="card section-card"><p class="empty-state">No matching records found for "{{ query }}".</p></section>
+    {% endif %}
+{% endif %}
+{% endblock %}

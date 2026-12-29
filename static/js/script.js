@@ -274,12 +274,18 @@
                         li.className = "notif-mini-item kind-" + n.kind + (n.is_read ? "" : " is-unread");
                         var content = document.createElement("div");
                         content.className = "notif-mini-body";
-                        if (n.assignment_id) {
+                        if (n.link_url) {
                             var a = document.createElement("a");
-                            a.href = "/assignments/" + encodeURIComponent(n.assignment_id);
+                            a.href = n.link_url;
                             a.className = "notif-mini-title";
                             a.textContent = n.title;
                             content.appendChild(a);
+                        } else if (n.assignment_id) {
+                            var a2 = document.createElement("a");
+                            a2.href = "/assignments/" + encodeURIComponent(n.assignment_id);
+                            a2.className = "notif-mini-title";
+                            a2.textContent = n.title;
+                            content.appendChild(a2);
                         } else {
                             var sp = document.createElement("span");
                             sp.className = "notif-mini-title";

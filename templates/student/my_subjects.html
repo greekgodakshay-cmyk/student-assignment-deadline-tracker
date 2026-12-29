@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}My Subjects &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('dashboard') }}">Dashboard</a> / My Subjects</nav>
+        <h1>My Enrolled Subjects</h1>
+        <p class="muted">Official institutional subjects assigned by your mentor.</p>
+    </div>
+    <a href="{{ url_for('subjects') }}" class="btn btn-outline btn-sm">Personal Subjects &rarr;</a>
+</div>
+
+{% if subjects %}
+<section class="subject-card-grid">
+    {% for s in subjects %}
+    {% set pct = ((s.submitted_count * 100) / s.assignment_count)|round|int if s.assignment_count > 0 else 0 %}
+    <article class="card subject-card-3d" style="border-top: 3px solid {{ s.color }};" data-tilt-card>
+        <div class="section-head">
+            <div>
+                <span class="subject-code-tag">{{ s.code }}</span>
+                <h3>{{ s.name }}</h3>
+            </div>
+            <span class="count-pill tabular-num">{{ pct }}%</span>
+        </div>
+        <p class="muted small-text">{{ s.description or 'Official enrolled course.' }}</p>
+        <div class="meta-chips">
+            {% if s.department %}<span>{{ s.department }}</span>{% endif %}
+            {% if s.semester %}<span>Sem {{ s.semester }}</span>{% endif %}
+            {% if s.section %}<span>Sec {{ s.section }}</span>{% endif %}
+            <span class="tabular-num">{{ s.submitted_count }} / {{ s.assignment_count }} submitted</span>
+        </div>
+        <div class="progress-track" style="margin: 10px 0;"><div class="progress-fill" style="width: {{ pct }}%; background: {{ s.color }};"></div></div>
+        <a href="{{ url_for('student_v2.my_assignments', subject_id=s.id) }}" class="btn btn-outline btn-sm">View Assignments &rarr;</a>
+    </article>
+    {% endfor %}
+</section>
+{% else %}
+<section class="card section-card">
+    <p class="empty-state">You are not enrolled in any official subjects yet. Your mentor will enroll you soon.</p>
+</section>
+{% endif %}
+{% endblock %}

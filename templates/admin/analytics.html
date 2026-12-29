@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Institutional Analytics &mdash; Mentor Portal{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / Analytics</nav>
+        <h1>Institutional Academic Analytics</h1>
+        <p class="muted">Real metrics computed exclusively from published official assignments and student submissions (personal finances strictly excluded).</p>
+    </div>
+</div>
+
+<section class="stats-grid stats-grid-5">
+    <div class="stat-card"><span class="stat-label">Completion Rate</span><strong class="stat-value tabular-num">{{ data.cards.avg_completion }}%</strong></div>
+    <div class="stat-card stat-completed"><span class="stat-label">On-Time Rate</span><strong class="stat-value tabular-num">{{ data.cards.on_time_pct }}%</strong></div>
+    <div class="stat-card stat-overdue"><span class="stat-label">Late Rate</span><strong class="stat-value tabular-num">{{ data.cards.late_pct }}%</strong></div>
+    <div class="stat-card stat-progress"><span class="stat-label">Evaluation Backlog</span><strong class="stat-value tabular-num">{{ data.cards.awaiting_evaluation }}</strong></div>
+    <div class="stat-card stat-total"><span class="stat-label">Avg Evaluated Marks</span><strong class="stat-value tabular-num">{{ (data.cards.avg_marks_pct|string + '%') if data.cards.avg_marks_pct is not none else '—' }}</strong></div>
+</section>
+
+<div class="dashboard-split">
+    <section class="card section-card">
+        <h2>8-Week Submission Trend</h2>
+        <div class="bar-chart">
+            {% for wk in data.weekly_trend %}
+            <div class="bar-col" title="{{ wk.label }}: {{ wk.submissions }} submission(s), {{ wk.late }} late">
+                <div class="bar-stack">
+                    <div class="bar-fill" style="height: {{ ((wk.submissions * 100) / data.max_weekly) | round }}%;"></div>
+                </div>
+                <span class="bar-count tabular-num">{{ wk.submissions }}</span>
+                <span class="bar-label">{{ wk.label }}</span>
+            </div>
+            {% endfor %}
+        </div>
+    </section>
+
+    <section class="card section-card">
+        <h2>Subject Performance Overview</h2>
+        {% if data.subject_overview %}
+            <div class="table-wrap">
+                <table>
+                    <thead><tr><th>Subject</th><th>Enrolled</th><th>Completion</th><th>Avg Marks</th></tr></thead>
+                    <tbody>
+                        {% for s in data.subject_overview %}
+                        <tr>
+                            <td><span class="color-dot" style="background:{{ s.color }}"></span><strong>{{ s.code }}</strong> {{ s.name }}</td>
+                            <td class="tabular-num">{{ s.enrolled_count }}</td>
+                            <td class="tabular-num">{{ s.completion_pct }}%</td>
+                            <td class="tabular-num">{{ (s.avg_marks_pct|string + '%') if s.avg_marks_pct is not none else '—' }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="empty-state">No active subjects yet.</p>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

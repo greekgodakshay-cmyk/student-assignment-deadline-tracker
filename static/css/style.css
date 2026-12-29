@@ -180,17 +180,15 @@ body.auth-page::before {
     flex-shrink: 0;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-    body,
-    .card,
-    .stat-card,
-    .site-footer,
-    input,
-    select,
-    textarea,
-    .btn {
-        transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
-    }
+body,
+.card,
+.stat-card,
+.site-footer,
+input,
+select,
+textarea,
+.btn {
+    transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
 }
 
 a {
@@ -2890,7 +2888,7 @@ a.stat-card-link:focus-visible .stat-arrow {
     transform: translateX(0);
 }
 
-/* Lightweight UI polish animations (strictly gated on reduced-motion) */
+/* Lightweight UI polish animations (active continuously per project motion setting) */
 @keyframes sat-fade-up {
     from {
         opacity: 0;
@@ -2922,95 +2920,77 @@ a.stat-card-link:focus-visible .stat-arrow {
     }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-    :root[data-motion="on"] .stat-card {
-        transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
-                    box-shadow 0.2s ease,
-                    border-color 0.2s ease,
-                    background-color 0.18s ease;
-    }
-
-    :root[data-motion="on"] .stat-card:hover {
-        transform: translateY(-2px);
-        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.12);
-    }
-
-    :root[data-motion="on"] .stat-arrow {
-        transition: opacity 0.18s ease, transform 0.18s ease;
-    }
-
-    :root[data-motion="on"] .dashboard-hero {
-        animation: sat-fade-up 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
-    }
-
-    :root[data-motion="on"] .stats-grid .stat-card {
-        animation: sat-fade-up 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
-    }
-
-    :root[data-motion="on"] .stats-grid .stat-card:nth-child(2) {
-        animation-delay: 0.04s;
-    }
-
-    :root[data-motion="on"] .stats-grid .stat-card:nth-child(3) {
-        animation-delay: 0.08s;
-    }
-
-    :root[data-motion="on"] .stats-grid .stat-card:nth-child(4) {
-        animation-delay: 0.12s;
-    }
-
-    :root[data-motion="on"] .stats-grid .stat-card:nth-child(5) {
-        animation-delay: 0.16s;
-    }
-
-    :root[data-motion="on"] .completion-strip {
-        animation: sat-fade-up 0.36s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both;
-    }
-
-    :root[data-motion="on"] .completion-strip .progress-fill {
-        transform-origin: left center;
-        animation: sat-progress-reveal 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.18s both;
-    }
-
-    :root[data-motion="on"] .rec-item,
-    :root[data-motion="on"] tbody tr,
-    :root[data-motion="on"] .btn,
-    :root[data-motion="on"] .ambient-3d-stage {
-        transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
-    }
-
-    :root[data-motion="on"] .rec-item:hover {
-        border-color: var(--gold);
-        transform: translateX(2px);
-    }
-
-    :root[data-motion="on"] .rec-item.is-overdue:hover {
-        border-color: var(--crimson);
-    }
-
-    :root[data-motion="on"] .nav-dropdown.is-open .dropdown-menu {
-        animation: sat-dropdown-in 0.16s ease-out both;
-    }
-
-    :root[data-motion="on"] .flash {
-        animation: sat-fade-up 0.24s ease-out both;
-    }
+:root[data-motion="on"] .stat-card {
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+                box-shadow 0.2s ease,
+                border-color 0.2s ease,
+                background-color 0.18s ease;
 }
 
-@media (prefers-reduced-motion: reduce) {
-    *,
-    *::before,
-    *::after {
-        animation-duration: 0.01ms !important;
-        animation-iteration-count: 1 !important;
-        transition-duration: 0.01ms !important;
-        scroll-behavior: auto !important;
-    }
+:root[data-motion="on"] .stat-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.12);
+}
 
-    .radar-sweep,
-    .radar-ping {
-        animation: none !important;
-    }
+:root[data-motion="on"] .stat-arrow {
+    transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+:root[data-motion="on"] .dashboard-hero {
+    animation: sat-fade-up 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+:root[data-motion="on"] .stats-grid .stat-card {
+    animation: sat-fade-up 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+:root[data-motion="on"] .stats-grid .stat-card:nth-child(2) {
+    animation-delay: 0.04s;
+}
+
+:root[data-motion="on"] .stats-grid .stat-card:nth-child(3) {
+    animation-delay: 0.08s;
+}
+
+:root[data-motion="on"] .stats-grid .stat-card:nth-child(4) {
+    animation-delay: 0.12s;
+}
+
+:root[data-motion="on"] .stats-grid .stat-card:nth-child(5) {
+    animation-delay: 0.16s;
+}
+
+:root[data-motion="on"] .completion-strip {
+    animation: sat-fade-up 0.36s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both;
+}
+
+:root[data-motion="on"] .completion-strip .progress-fill {
+    transform-origin: left center;
+    animation: sat-progress-reveal 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.18s both;
+}
+
+:root[data-motion="on"] .rec-item,
+:root[data-motion="on"] tbody tr,
+:root[data-motion="on"] .btn,
+:root[data-motion="on"] .ambient-3d-stage {
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+:root[data-motion="on"] .rec-item:hover {
+    border-color: var(--gold);
+    transform: translateX(2px);
+}
+
+:root[data-motion="on"] .rec-item.is-overdue:hover {
+    border-color: var(--crimson);
+}
+
+:root[data-motion="on"] .nav-dropdown.is-open .dropdown-menu {
+    animation: sat-dropdown-in 0.16s ease-out both;
+}
+
+:root[data-motion="on"] .flash {
+    animation: sat-fade-up 0.24s ease-out both;
 }
 
 @media (max-width: 720px) {

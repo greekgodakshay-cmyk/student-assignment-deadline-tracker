@@ -3,8 +3,12 @@
 __pycache__/
 .pytest_cache/
 instance/*.db
+instance/*.db-wal
+instance/*.db-shm
 instance/*.sqlite
 instance/uploads/
+instance/submissions/
+instance/materials/
 *.pyc
 .vscode/
 !instance/.gitkeep

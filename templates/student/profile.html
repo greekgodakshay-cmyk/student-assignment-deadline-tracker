@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}My Profile &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('dashboard') }}">Dashboard</a> / Profile</nav>
+        <h1>Student Profile</h1>
+        <p class="muted">Role: <strong>STUDENT</strong> &middot; Profile completion: <strong class="tabular-num">{{ completion }}%</strong></p>
+    </div>
+    <a href="{{ url_for('budget.index') }}" class="btn btn-outline btn-sm" title="Personal Budget">Open Personal Budget</a>
+</div>
+
+<div class="progress-track" style="margin-bottom: 18px;"><div class="progress-fill" style="width: {{ completion }}%;"></div></div>
+
+<div class="dashboard-split">
+    <section class="card section-card">
+        <h2>Academic Identity</h2>
+        <form method="post" class="stack-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="action" value="profile">
+            <div class="form-group"><label>Full Name *</label><input type="text" name="name" value="{{ profile.name }}" required></div>
+            <div class="form-group"><label>Email Address *</label><input type="email" name="email" value="{{ profile.email }}" required><small class="field-hint">Email changes enforce the registration domain policy.</small></div>
+            <div class="form-grid-2">
+                <div class="form-group"><label>USN / Student ID</label><input type="text" name="usn" value="{{ profile.usn or '' }}" placeholder="e.g., 1RV23CS001"></div>
+                <div class="form-group"><label>Department</label><input type="text" name="department" value="{{ profile.department or '' }}" placeholder="e.g., CSE"></div>
+            </div>
+            <div class="form-grid-2">
+                <div class="form-group"><label>Semester</label><input type="number" name="semester" min="1" max="12" value="{{ profile.semester or '' }}"></div>
+                <div class="form-group"><label>Section</label><input type="text" name="section" value="{{ profile.section or '' }}"></div>
+            </div>
+            <p class="muted small-text">Last login: {{ profile.last_login_at | ist_datetime if profile.last_login_at else 'First login' }}</p>
+            <button type="submit" class="btn btn-primary">Save Profile</button>
+        </form>
+    </section>
+
+    <section class="card section-card">
+        <h2>Change Password</h2>
+        <form method="post" class="stack-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="action" value="password">
+            <div class="form-group"><label>Current Password</label><input type="password" name="current_password" required></div>
+            <div class="form-group"><label>New Password (min 8 chars)</label><input type="password" name="new_password" minlength="8" required></div>
+            <div class="form-group"><label>Confirm New Password</label><input type="password" name="confirm_password" minlength="8" required></div>
+            <button type="submit" class="btn btn-primary">Update Password</button>
+        </form>
+    </section>
+</div>
+{% endblock %}

@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Academic Analytics &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('dashboard') }}">Dashboard</a> / Academic Analytics</nav>
+        <h1>My Academic Analytics</h1>
+        <p class="muted">Official coursework performance and submission consistency.</p>
+    </div>
+    <a href="{{ url_for('analytics') }}" class="btn btn-outline btn-sm">Personal Task Analytics &rarr;</a>
+</div>
+
+<section class="stats-grid stats-grid-5">
+    <div class="stat-card"><span class="stat-label">Completion</span><strong class="stat-value tabular-num">{{ data.summary.completion_pct }}%</strong></div>
+    <div class="stat-card stat-completed"><span class="stat-label">On-Time Rate</span><strong class="stat-value tabular-num">{{ data.summary.on_time_pct }}%</strong></div>
+    <div class="stat-card stat-pending"><span class="stat-label">Pending</span><strong class="stat-value tabular-num">{{ data.summary.pending }}</strong></div>
+    <div class="stat-card stat-progress"><span class="stat-label">Upcoming 7d Load</span><strong class="stat-value tabular-num">{{ data.upcoming_workload_minutes | duration_label }}</strong></div>
+    <div class="stat-card stat-total"><span class="stat-label">Avg Evaluated Marks</span><strong class="stat-value tabular-num">{{ (data.summary.avg_marks_pct|string + '%') if data.summary.avg_marks_pct is not none else '—' }}</strong></div>
+</section>
+
+<div class="dashboard-split">
+    <section class="card section-card">
+        <h2>Weekly Submission Activity</h2>
+        <div class="bar-chart">
+            {% for wk in data.weekly %}
+            <div class="bar-col">
+                <div class="bar-stack"><div class="bar-fill" style="height: {{ ((wk.count * 100) / data.max_weekly)|round }}%;"></div></div>
+                <span class="bar-count tabular-num">{{ wk.count }}</span>
+                <span class="bar-label">{{ wk.label }}</span>
+            </div>
+            {% endfor %}
+        </div>
+    </section>
+
+    <section class="card section-card">
+        <h2>Subject-wise Progress</h2>
+        {% if data.subjects %}
+            <div class="subject-progress-list">
+                {% for s in data.subjects %}
+                <div class="subject-progress-item">
+                    <div class="subject-progress-head">
+                        <span><span class="color-dot" style="background:{{ s.color }}"></span><strong>{{ s.name }}</strong> <span class="subject-code-tag">{{ s.code }}</span></span>
+                        <span class="tabular-num small-text">{{ s.completion_pct }}%{% if s.avg_marks_pct is not none %} &middot; Marks {{ s.avg_marks_pct }}%{% endif %}</span>
+                    </div>
+                    <div class="progress-track"><div class="progress-fill" style="width: {{ s.completion_pct }}%; background: {{ s.color }};"></div></div>
+                </div>
+                {% endfor %}
+            </div>
+        {% else %}
+            <p class="empty-state">No enrolled subjects yet.</p>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

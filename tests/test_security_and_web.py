@@ -16,7 +16,7 @@ def test_homepage_and_error_status_codes(app, client, auth_client):
     # Login and Register pages return 200 OK
     res_login = client.get("/login")
     assert res_login.status_code == 200
-    assert "Student Login" in res_login.get_data(as_text=True)
+    assert "Student Sign In" in res_login.get_data(as_text=True)
 
     res_reg = client.get("/register")
     assert res_reg.status_code == 200
@@ -103,7 +103,7 @@ def test_password_hashed_and_foreign_keys_enforced(auth_client, db_path: str):
         user_row = conn.execute("SELECT email, password_hash FROM users WHERE id = 1").fetchone()
         assert user_row is not None
         assert user_row["password_hash"] != "StrongPass@123"
-        assert user_row["password_hash"].startswith(("scrypt:", "pbkdf2:"))
+        assert user_row["password_hash"].startswith(("$argon2id$", "scrypt:", "pbkdf2:"))
 
         # Deleting a referenced subject violates ON DELETE RESTRICT
         with pytest.raises(sqlite3.IntegrityError):

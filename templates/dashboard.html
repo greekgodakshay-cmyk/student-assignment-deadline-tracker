@@ -69,6 +69,71 @@
     </a>
 </section>
 
+{% if official_summary is not none %}
+<section class="card section-card official-strip reveal-on-scroll" aria-label="Official institutional coursework">
+    <div class="section-head">
+        <div class="section-title-group">
+            <h2>Official Institutional Coursework</h2>
+            <span class="count-pill count-pill-gold tabular-num">{{ official_summary.completion_pct }}% submitted</span>
+        </div>
+        <div class="page-actions">
+            <a href="{{ url_for('student_v2.my_assignments') }}" class="btn btn-primary btn-sm">My Assignments &rarr;</a>
+            <a href="{{ url_for('student_v2.my_subjects') }}" class="btn btn-outline btn-sm">My Subjects</a>
+        </div>
+    </div>
+    <div class="stats-grid stats-grid-5">
+        <a href="{{ url_for('student_v2.my_assignments') }}" class="stat-card stat-card-link"><span class="stat-label">Assigned</span><strong class="stat-value tabular-num">{{ official_summary.total_assigned }}</strong></a>
+        <a href="{{ url_for('student_v2.my_assignments', status='pending') }}" class="stat-card stat-pending stat-card-link"><span class="stat-label">Pending</span><strong class="stat-value tabular-num">{{ official_summary.pending }}</strong></a>
+        <a href="{{ url_for('student_v2.my_assignments', status='submitted') }}" class="stat-card stat-completed stat-card-link"><span class="stat-label">Submitted</span><strong class="stat-value tabular-num">{{ official_summary.submitted }}</strong></a>
+        <a href="{{ url_for('student_v2.my_assignments', status='evaluated') }}" class="stat-card stat-progress stat-card-link"><span class="stat-label">Evaluated</span><strong class="stat-value tabular-num">{{ official_summary.evaluated }}</strong></a>
+        <a href="{{ url_for('student_v2.my_assignments', status='overdue') }}" class="stat-card stat-overdue stat-card-link"><span class="stat-label">Overdue</span><strong class="stat-value tabular-num">{{ official_summary.overdue }}</strong></a>
+    </div>
+    {% if official_upcoming or recent_feedback or latest_announcements %}
+    <div class="dashboard-split" style="margin-top: 14px;">
+        <div>
+            <h3 class="mini-head">Upcoming Official Assignments</h3>
+            {% if official_upcoming %}
+                <ul class="compact-list">
+                    {% for oa in official_upcoming %}
+                    <li class="attention-row">
+                        <div>
+                            <a href="{{ url_for('student_v2.my_assignment_detail', assignment_id=oa.id) }}" class="table-title-link">{{ oa.title }}</a>
+                            <div class="muted small-text">{{ oa.subject_name }} &middot; Due {{ oa.deadline_date }} {{ oa.deadline_time }} IST</div>
+                        </div>
+                        <span class="badge badge-priority-{{ oa.priority|lower }}">{{ oa.priority }}</span>
+                    </li>
+                    {% endfor %}
+                </ul>
+            {% else %}
+                <p class="muted small-text">No pending official assignments right now.</p>
+            {% endif %}
+        </div>
+        <div>
+            <h3 class="mini-head">Recent Feedback &amp; Announcements</h3>
+            {% if recent_feedback %}
+                <ul class="compact-list">
+                    {% for fb in recent_feedback %}
+                    <li>
+                        <a href="{{ url_for('student_v2.my_assignment_detail', assignment_id=fb.assignment_id) }}" class="table-title-link">{{ fb.title }}</a>
+                        <span class="badge badge-eval-{{ fb.evaluation_status|lower|replace(' ', '-') }}">{{ fb.evaluation_status }}</span>
+                        {% if fb.marks is not none %}<span class="tabular-num small-text"> &middot; {{ fb.marks }}/{{ fb.max_marks }}</span>{% endif %}
+                    </li>
+                    {% endfor %}
+                </ul>
+            {% endif %}
+            {% if latest_announcements %}
+                <ul class="compact-list" style="margin-top: 8px;">
+                    {% for ann in latest_announcements %}
+                    <li><a href="{{ url_for('student_v2.announcements') }}" class="table-title-link">{{ ann.title }}</a> <span class="muted small-text">&middot; {{ ann.priority }}</span></li>
+                    {% endfor %}
+                </ul>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+</section>
+{% endif %}
+
 {% if stats.total > 0 %}
 {% set completion_pct = ((stats.completed * 100) / stats.total) | round | int %}
 <section class="card completion-strip" aria-label="Completion progress">

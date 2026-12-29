@@ -3,8 +3,9 @@ import mimetypes
 import re
 import secrets
 import sqlite3
+import time
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -23,11 +24,23 @@ from flask import (
     session,
     url_for,
 )
-from werkzeug.security import check_password_hash, generate_password_hash
 
 import database
+from blueprints.admin import admin_bp
+from blueprints.budget import budget_bp
+from blueprints.student_v2 import student_v2_bp
 from config import Config
 from pdf_report import generate_assignment_report_pdf
+from security import (
+    apply_security_headers,
+    check_password_strength,
+    hash_password,
+    normalize_email,
+    rate_limiter,
+    session_fingerprint,
+    validate_registration_email,
+    verify_password,
+)
 from services import (
     ALLOWED_FOCUS_MODES,
     RECURRENCE_FREQUENCIES,
@@ -46,6 +59,8 @@ from services import (
     sync_notifications,
     sync_recurring_assignments,
 )
+from time_utils import format_ist_display, now_ist_iso, today_ist
+from v2_services import get_student_official_summary, log_audit
 
 ALLOWED_PRIORITIES = ("Low", "Medium", "High")
 ALLOWED_STATUSES = ("Pending", "In Progress", "Completed")
@@ -91,9 +106,15 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
 
     database.init_app(app)
 
+    # Register V2.0 modular blueprints
+    app.register_blueprint(admin_bp)
+    app.register_blueprint(student_v2_bp)
+    app.register_blueprint(budget_bp)
+
     # Register concise Jinja template filters for display formatting
     app.jinja_env.filters["duration_label"] = format_duration
     app.jinja_env.filters["filesize_label"] = format_file_size
+    app.jinja_env.filters["ist_datetime"] = format_ist_display
 
     def get_csrf_token() -> str:
         token = session.get("_csrf_token")
@@ -105,43 +126,117 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
     @app.context_processor
     def inject_template_globals() -> dict[str, Any]:
         unread_count = 0
-        if getattr(g, "user", None) is not None:
+        unread_announcements = 0
+        user = getattr(g, "user", None)
+        is_admin_user = False
+        is_student_user = False
+        if user is not None:
+            role = (user["role"] or "STUDENT").upper()
+            is_admin_user = role == "ADMIN"
+            is_student_user = role == "STUDENT"
             db = database.get_db()
             unread_count = int(
                 db.execute(
                     "SELECT COUNT(*) AS cnt FROM notifications WHERE user_id = ? AND is_read = 0",
-                    (g.user["id"],),
+                    (user["id"],),
                 ).fetchone()["cnt"]
             )
+            if is_student_user:
+                unread_announcements = int(
+                    db.execute(
+                        "SELECT COUNT(*) AS cnt FROM announcement_recipients WHERE user_id = ? AND is_read = 0",
+                        (user["id"],),
+                    ).fetchone()["cnt"]
+                )
 
         return {
             "csrf_token": get_csrf_token,
-            "current_user": getattr(g, "user", None),
-            "today_iso": date.today().isoformat(),
+            "current_user": user,
+            "is_admin_user": is_admin_user,
+            "is_student_user": is_student_user,
+            "today_iso": today_ist().isoformat(),
             "allowed_priorities": ALLOWED_PRIORITIES,
             "allowed_statuses": ALLOWED_STATUSES,
             "recurrence_frequencies": RECURRENCE_FREQUENCIES,
             "unread_notification_count": unread_count,
+            "unread_announcement_count": unread_announcements,
+            "auth_label": app.config["AUTH_LABEL"],
         }
 
+    @app.after_request
+    def set_security_headers(response: Response) -> Response:
+        is_sensitive = request.endpoint not in {"static"} and (
+            getattr(g, "user", None) is not None
+            or request.endpoint in {"login", "register"}
+        )
+        return apply_security_headers(response, is_sensitive=is_sensitive)
+
     @app.before_request
-    def load_user_and_verify_csrf() -> None:
+    def load_user_and_verify_csrf() -> Any:
+        # Global traffic flood guard (skip static files and pytest runs)
+        if (
+            app.config.get("RATE_LIMIT_ENABLED", True)
+            and not app.config.get("TESTING", False)
+            and request.endpoint != "static"
+        ):
+            client_ip = request.remote_addr or "local"
+            ok, retry_after = rate_limiter.allow(
+                f"global:{client_ip}",
+                int(app.config.get("GLOBAL_RATE_LIMIT_MAX", 240)),
+                int(app.config.get("GLOBAL_RATE_LIMIT_WINDOW_SEC", 60)),
+            )
+            if not ok:
+                resp = make_rate_limit_response(retry_after)
+                return resp
+
         user_id = session.get("user_id")
         g.user = None
         if user_id is not None:
-            db = database.get_db()
-            user = db.execute(
-                "SELECT id, name, email, created_at FROM users WHERE id = ?",
-                (user_id,),
-            ).fetchone()
-            if user is None:
+            now_ts = int(time.time())
+            # Enforce session idle and absolute timeouts
+            created_ts = int(session.get("_created_at") or now_ts)
+            last_seen_ts = int(session.get("_last_seen") or now_ts)
+            idle_max = int(app.config.get("SESSION_IDLE_TIMEOUT_MINUTES", 60)) * 60
+            abs_max = int(app.config.get("SESSION_ABSOLUTE_TIMEOUT_HOURS", 12)) * 3600
+            ua_fp = session.get("_ua_fp")
+            current_fp = session_fingerprint(request.headers.get("User-Agent", ""))
+
+            expired = (now_ts - last_seen_ts) > idle_max or (now_ts - created_ts) > abs_max
+            ua_mismatch = bool(ua_fp and not app.config.get("TESTING", False) and not hmac.compare_digest(str(ua_fp), str(current_fp)))
+
+            if expired or ua_mismatch:
                 session.clear()
             else:
-                g.user = user
-                # Keep recurring occurrences and notifications fresh on page GETs
-                if request.method == "GET" and request.endpoint not in {"static", "download_attachment", "export_pdf_report"}:
-                    sync_recurring_assignments(db, user["id"])
-                    sync_notifications(db, user["id"])
+                db = database.get_db()
+                user = db.execute(
+                    """
+                    SELECT id, name, email, role, is_active, usn, department,
+                           semester, section, last_login_at, session_version, created_at
+                    FROM users WHERE id = ?
+                    """,
+                    (user_id,),
+                ).fetchone()
+                sess_ver = int(session.get("session_version") or 0)
+                if (
+                    user is None
+                    or int(user["is_active"]) != 1
+                    or (sess_ver and sess_ver != int(user["session_version"]))
+                ):
+                    session.clear()
+                else:
+                    g.user = user
+                    # Refresh sliding idle timestamp at most once every 30s to minimize cookie churn
+                    if (now_ts - last_seen_ts) >= 30:
+                        session["_last_seen"] = now_ts
+                    # Keep legacy recurring occurrences and deadline notifications fresh on student GETs
+                    if (
+                        request.method == "GET"
+                        and (user["role"] or "STUDENT").upper() == "STUDENT"
+                        and request.endpoint not in {"static", "download_attachment", "export_pdf_report", "notifications_preview", "recent_activity_json"}
+                        and not (request.blueprint in {"budget", "admin"})
+                    ):
+                        sync_recurring_assignments(db, user["id"])
+                        sync_notifications(db, user["id"])
 
         if request.method == "POST":
             session_token = session.get("_csrf_token")
@@ -156,13 +251,25 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
             ):
                 abort(400)
 
+    def make_rate_limit_response(retry_after: int) -> Response:
+        resp = Response(
+            render_template(
+                "500.html",
+                error_title="429 — Too Many Requests",
+                error_message=f"Rate limit exceeded to protect the server. Please wait {retry_after} seconds and try again.",
+            ),
+            status=429,
+        )
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp
+
     def login_required(view: Callable[..., Any]) -> Callable[..., Any]:
         @wraps(view)
         def wrapped_view(*args: Any, **kwargs: Any) -> Any:
             if g.user is None:
                 if request.accept_mimetypes.best == "application/json" and not request.accept_mimetypes.accept_html:
                     return jsonify({"error": "Authentication required."}), 401
-                flash("Please log in to continue.", "error")
+                flash(f"Please {app.config['AUTH_LABEL'].lower()} to continue.", "error")
                 return redirect(url_for("login"))
             return view(*args, **kwargs)
 
@@ -449,21 +556,47 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
     @app.route("/")
     def index() -> Any:
         if g.user is not None:
+            if (g.user["role"] or "STUDENT").upper() == "ADMIN":
+                return redirect(url_for("admin.dashboard"))
             return redirect(url_for("dashboard"))
         return redirect(url_for("login"))
 
     @app.route("/register", methods=["GET", "POST"])
     def register() -> Any:
         if g.user is not None:
+            if (g.user["role"] or "STUDENT").upper() == "ADMIN":
+                return redirect(url_for("admin.dashboard"))
             return redirect(url_for("dashboard"))
 
-        form_data = {"name": "", "email": ""}
+        form_data = {"name": "", "email": "", "usn": "", "department": "", "semester": "", "section": ""}
         if request.method == "POST":
+            # Rate limit public registration per IP
+            if app.config.get("RATE_LIMIT_ENABLED", True) and not app.config.get("TESTING", False):
+                ok_rl, retry_after = rate_limiter.allow(
+                    f"reg:{request.remote_addr or 'local'}",
+                    int(app.config.get("REGISTER_RATE_LIMIT_MAX", 10)),
+                    int(app.config.get("REGISTER_RATE_LIMIT_WINDOW_SEC", 600)),
+                )
+                if not ok_rl:
+                    return make_rate_limit_response(retry_after)
+
             name = request.form.get("name", "").strip()
-            email = request.form.get("email", "").strip().lower()
+            raw_email = request.form.get("email", "")
+            usn = request.form.get("usn", "").strip().upper()
+            department = request.form.get("department", "").strip()
+            semester_raw = request.form.get("semester", "").strip()
+            section = request.form.get("section", "").strip().upper()
             password = request.form.get("password", "")
             confirm_password = request.form.get("confirm_password", "")
-            form_data = {"name": name, "email": email}
+
+            form_data = {
+                "name": name,
+                "email": normalize_email(raw_email),
+                "usn": usn,
+                "department": department,
+                "semester": semester_raw,
+                "section": section,
+            }
 
             errors: list[str] = []
             if not name:
@@ -471,50 +604,104 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
             elif len(name) > 100:
                 errors.append("Full name must be at most 100 characters.")
 
-            if not email:
-                errors.append("Email address is required.")
-            elif not EMAIL_REGEX.match(email):
-                errors.append("Please enter a valid email address.")
+            email_ok, email, email_err = validate_registration_email(raw_email)
+            if not email_ok:
+                errors.append(email_err)
+            else:
+                form_data["email"] = email
 
-            if len(password) < 8:
-                errors.append("Password must be at least 8 characters long.")
+            if usn and len(usn) > 30:
+                errors.append("USN / Student ID must be at most 30 characters.")
+
+            semester: Optional[int] = None
+            if semester_raw:
+                try:
+                    semester = int(semester_raw)
+                    if not (1 <= semester <= 12):
+                        raise ValueError
+                except ValueError:
+                    errors.append("Semester must be a number between 1 and 12.")
+
+            if len(department) > 80:
+                errors.append("Department must be at most 80 characters.")
+            if len(section) > 20:
+                errors.append("Section must be at most 20 characters.")
+
+            pw_ok, pw_errs, _ = check_password_strength(password)
+            if not pw_ok:
+                errors.extend(pw_errs)
             elif password != confirm_password:
                 errors.append("Passwords do not match.")
 
             db = database.get_db()
             if not errors:
                 existing = db.execute(
-                    "SELECT id FROM users WHERE email = ?",
+                    "SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
                     (email,),
                 ).fetchone()
                 if existing is not None:
                     errors.append("An account with this email already exists.")
+            if not errors and usn:
+                dup_usn = db.execute(
+                    "SELECT id FROM users WHERE UPPER(usn) = UPPER(?)",
+                    (usn,),
+                ).fetchone()
+                if dup_usn is not None:
+                    errors.append("An account with this USN / Student ID already exists.")
 
             if errors:
                 for err in errors:
                     flash(err, "error")
                 return render_template("register.html", form_data=form_data)
 
-            password_hash = generate_password_hash(password)
+            # SECURITY: Public registration strictly assigns role = 'STUDENT'.
+            # Any client-supplied role parameter is completely ignored.
+            password_hash = hash_password(password)
+            ts = now_ist_iso()
             try:
                 cursor = db.execute(
-                    "INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)",
-                    (name, email, password_hash),
+                    """
+                    INSERT INTO users
+                        (name, email, password_hash, role, is_active, usn, department, semester, section, session_version, created_at, updated_at)
+                    VALUES (?, ?, ?, 'STUDENT', 1, ?, ?, ?, ?, 1, ?, ?)
+                    """,
+                    (
+                        name,
+                        email,
+                        password_hash,
+                        usn or None,
+                        department or None,
+                        semester,
+                        section or None,
+                        ts,
+                        ts,
+                    ),
                 )
+                new_uid = int(cursor.lastrowid)
                 log_activity(
                     db,
-                    cursor.lastrowid,
+                    new_uid,
                     "account_created",
                     "account",
                     f"Registered student account ({email}).",
-                    cursor.lastrowid,
+                    new_uid,
+                )
+                log_audit(
+                    db,
+                    new_uid,
+                    "STUDENT",
+                    "student_registered",
+                    "user",
+                    f"New student account registered (id={new_uid}).",
+                    new_uid,
+                    request.remote_addr,
                 )
                 db.commit()
             except sqlite3.IntegrityError:
-                flash("An account with this email already exists.", "error")
+                flash("An account with this email or USN already exists.", "error")
                 return render_template("register.html", form_data=form_data)
 
-            flash("Registration successful! Please log in.", "success")
+            flash(f"Registration successful! Please {app.config['AUTH_LABEL'].lower()}.", "success")
             return redirect(url_for("login"))
 
         return render_template("register.html", form_data=form_data)
@@ -522,32 +709,123 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
     @app.route("/login", methods=["GET", "POST"])
     def login() -> Any:
         if g.user is not None:
+            if (g.user["role"] or "STUDENT").upper() == "ADMIN":
+                return redirect(url_for("admin.dashboard"))
             return redirect(url_for("dashboard"))
 
         form_data = {"email": ""}
         if request.method == "POST":
-            email = request.form.get("email", "").strip().lower()
+            email = normalize_email(request.form.get("email", ""))
             password = request.form.get("password", "")
             form_data = {"email": email}
+
+            # Rate limit login attempts per IP+email
+            if app.config.get("RATE_LIMIT_ENABLED", True) and not app.config.get("TESTING", False):
+                client_ip = request.remote_addr or "local"
+                ok_ip, retry_ip = rate_limiter.allow(
+                    f"login_ip:{client_ip}",
+                    int(app.config.get("LOGIN_RATE_LIMIT_MAX", 10)) * 2,
+                    int(app.config.get("LOGIN_RATE_LIMIT_WINDOW_SEC", 300)),
+                )
+                ok_acct, retry_acct = rate_limiter.allow(
+                    f"login:{client_ip}:{email}",
+                    int(app.config.get("LOGIN_RATE_LIMIT_MAX", 10)),
+                    int(app.config.get("LOGIN_RATE_LIMIT_WINDOW_SEC", 300)),
+                )
+                if not ok_ip or not ok_acct:
+                    return make_rate_limit_response(max(retry_ip, retry_acct))
 
             if not email or not password:
                 flash("Invalid email or password.", "error")
                 return render_template("login.html", form_data=form_data)
 
             db = database.get_db()
+            # Grandfather ALL existing registered accounts regardless of email domain policy!
             user = db.execute(
-                "SELECT id, name, email, password_hash FROM users WHERE email = ?",
+                """
+                SELECT id, name, email, password_hash, role, is_active,
+                       session_version, failed_login_attempts, locked_until
+                FROM users WHERE LOWER(email) = LOWER(?)
+                """,
                 (email,),
             ).fetchone()
 
-            if user is None or not check_password_hash(user["password_hash"], password):
+            if user is None:
                 flash("Invalid email or password.", "error")
                 return render_template("login.html", form_data=form_data)
 
+            # Temporary account lockout check after repeated failures
+            if user["locked_until"]:
+                try:
+                    lock_dt = datetime.fromisoformat(str(user["locked_until"]))
+                    if datetime.now() < lock_dt:
+                        flash("Too many failed login attempts. Account temporarily locked for 15 minutes.", "error")
+                        return render_template("login.html", form_data=form_data), 429
+                except ValueError:
+                    pass
+
+            is_valid, needs_rehash = verify_password(user["password_hash"], password)
+            if not is_valid:
+                fails = int(user["failed_login_attempts"] or 0) + 1
+                locked_until = None
+                if fails >= 5:
+                    locked_until = (datetime.now() + timedelta(minutes=15)).isoformat(timespec="seconds")
+                db.execute(
+                    "UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE id = ?",
+                    (fails, locked_until, user["id"]),
+                )
+                db.commit()
+                flash("Invalid email or password.", "error")
+                return render_template("login.html", form_data=form_data)
+
+            if int(user["is_active"]) != 1:
+                flash("Your account has been disabled. Please contact your mentor.", "error")
+                return render_template("login.html", form_data=form_data), 403
+
+            # Transparently upgrade legacy scrypt hash to Argon2id without resetting password!
+            if needs_rehash:
+                new_hash = hash_password(password)
+                db.execute(
+                    "UPDATE users SET password_hash = ? WHERE id = ?",
+                    (new_hash, user["id"]),
+                )
+
+            db.execute(
+                """
+                UPDATE users
+                SET failed_login_attempts = 0, locked_until = NULL,
+                    last_login_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (now_ist_iso(), now_ist_iso(), user["id"]),
+            )
+            role = (user["role"] or "STUDENT").upper()
+            log_audit(
+                db,
+                int(user["id"]),
+                role,
+                "login_success",
+                "user",
+                f"User id={user['id']} ({role}) logged in successfully.",
+                int(user["id"]),
+                request.remote_addr,
+            )
+            db.commit()
+
+            # Rotate session completely on login to defeat session fixation
+            now_ts = int(time.time())
             session.clear()
-            session["user_id"] = user["id"]
+            session.permanent = True
+            session["user_id"] = int(user["id"])
+            session["session_version"] = int(user["session_version"] or 1)
             session["_csrf_token"] = secrets.token_urlsafe(32)
+            session["_created_at"] = now_ts
+            session["_last_seen"] = now_ts
+            session["_ua_fp"] = session_fingerprint(request.headers.get("User-Agent", ""))
+
             flash(f"Welcome back, {user['name']}!", "success")
+            if role == "ADMIN":
+                return redirect(url_for("admin.dashboard"))
             return redirect(url_for("dashboard"))
 
         return render_template("login.html", form_data=form_data)
@@ -658,6 +936,52 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
             ).fetchone()["mins"]
         )
 
+        official_summary = None
+        official_upcoming = []
+        latest_announcements = []
+        recent_feedback = []
+        if (g.user["role"] or "STUDENT").upper() == "ADMIN":
+            return redirect(url_for("admin.dashboard"))
+        if (g.user["role"] or "STUDENT").upper() == "STUDENT":
+            official_summary = get_student_official_summary(db, user_id)
+            official_upcoming = db.execute(
+                """
+                SELECT oa.id, oa.title, oa.deadline_date, oa.deadline_time, oa.priority,
+                       oa.max_marks, ar.progress_status, s.name AS subject_name, s.code AS subject_code
+                FROM assignment_recipients ar
+                JOIN official_assignments oa ON oa.id = ar.assignment_id
+                JOIN academic_subjects s ON s.id = oa.subject_id
+                WHERE ar.student_id = ? AND oa.status = 'Published'
+                  AND ar.progress_status IN ('Assigned', 'In Progress', 'Returned for Revision')
+                ORDER BY oa.deadline_date ASC, oa.deadline_time ASC
+                LIMIT 5
+                """,
+                (user_id,),
+            ).fetchall()
+            latest_announcements = db.execute(
+                """
+                SELECT a.id, a.title, a.priority, a.created_at, a.is_pinned, ar.is_read
+                FROM announcement_recipients ar
+                JOIN announcements a ON a.id = ar.announcement_id
+                WHERE ar.user_id = ? AND a.status = 'Published'
+                ORDER BY a.is_pinned DESC, a.created_at DESC
+                LIMIT 3
+                """,
+                (user_id,),
+            ).fetchall()
+            recent_feedback = db.execute(
+                """
+                SELECT sub.assignment_id, sub.marks, sub.feedback, sub.evaluation_status, sub.evaluated_at,
+                       oa.title, oa.max_marks
+                FROM submissions sub
+                JOIN official_assignments oa ON oa.id = sub.assignment_id
+                WHERE sub.student_id = ? AND sub.evaluation_status IN ('Evaluated', 'Returned for Revision')
+                ORDER BY sub.evaluated_at DESC, sub.id DESC
+                LIMIT 3
+                """,
+                (user_id,),
+            ).fetchall()
+
         return render_template(
             "dashboard.html",
             stats=stats_row,
@@ -666,6 +990,10 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
             recommendations=recommendations,
             radar_data=radar_data,
             focus_total_minutes=focus_total,
+            official_summary=official_summary,
+            official_upcoming=official_upcoming,
+            latest_announcements=latest_announcements,
+            recent_feedback=recent_feedback,
         )
 
     # ------------------------------------------------------------------
@@ -1798,7 +2126,7 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
         db = database.get_db()
         rows = db.execute(
             """
-            SELECT id, assignment_id, kind, title, message, is_read, created_at
+            SELECT id, assignment_id, kind, title, message, link_url, is_read, created_at
             FROM notifications
             WHERE user_id = ?
             ORDER BY is_read ASC, created_at DESC, id DESC
@@ -2499,22 +2827,45 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
             400,
         )
 
+    @app.errorhandler(403)
+    def forbidden(error: Any) -> Any:
+        return (
+            render_template(
+                "403.html",
+                error_title="403 — Access Denied",
+                error_message="You do not have permission to access this resource.",
+            ),
+            403,
+        )
+
     @app.errorhandler(404)
     def not_found(error: Any) -> Any:
         return render_template("404.html"), 404
 
     @app.errorhandler(413)
     def request_too_large(error: Any) -> Any:
-        flash("Uploaded file is too large. Maximum allowed size is 10 MB.", "error")
+        mb = app.config.get("MAX_UPLOAD_MB", 20)
+        flash(f"Uploaded file is too large. Maximum allowed size is {mb} MB.", "error")
         if request.referrer and request.referrer.startswith(request.host_url):
             return redirect(request.referrer)
         return (
             render_template(
                 "500.html",
                 error_title="413 — File Too Large",
-                error_message="Uploaded file exceeds the 10 MB limit. Please upload a smaller file.",
+                error_message=f"Uploaded file exceeds the {mb} MB limit. Please upload a smaller file.",
             ),
             413,
+        )
+
+    @app.errorhandler(429)
+    def too_many_requests(error: Any) -> Any:
+        return (
+            render_template(
+                "500.html",
+                error_title="429 — Too Many Requests",
+                error_message="Too many requests received. Please pause briefly and try again.",
+            ),
+            429,
         )
 
     @app.errorhandler(500)

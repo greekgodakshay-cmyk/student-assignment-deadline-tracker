@@ -530,10 +530,11 @@ def test_dashboard_cards_links_counts_empty_states_and_radar_data(auth_client):
 
     dash_html = client.get("/dashboard").get_data(as_text=True)
 
-    # Extract hrefs and numeric values from all 5 stat cards
+    # Extract hrefs and numeric values from the 5 personal assignment stat cards
+    stats_block = dash_html.split('aria-label="Assignment statistics"', 1)[1].split("</section>", 1)[0]
     cards = re.findall(
         r'<a href="([^"]+)" class="stat-card[^"]*".*?<strong class="stat-value tabular-num">(\d+)</strong>',
-        dash_html,
+        stats_block,
         re.DOTALL,
     )
     assert len(cards) == 5
