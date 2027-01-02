@@ -65,12 +65,13 @@
                     <a href="{{ url_for('admin.announcements') }}" class="nav-link {% if request.endpoint == 'admin.announcements' %}active{% endif %}">Announcements</a>
                     <a href="{{ url_for('admin.analytics') }}" class="nav-link {% if request.endpoint == 'admin.analytics' %}active{% endif %}">Analytics</a>
                     <div class="nav-dropdown" data-dropdown>
-                        <button type="button" class="nav-link nav-dropdown-toggle {% if request.endpoint in ['admin.audit_logs', 'admin.legacy_records', 'admin.profile', 'student_v2.global_search'] %}active{% endif %}" aria-expanded="false" aria-haspopup="menu" data-dropdown-toggle>
+                        <button type="button" class="nav-link nav-dropdown-toggle {% if request.endpoint in ['admin.audit_logs', 'admin.system_health', 'admin.legacy_records', 'admin.profile', 'student_v2.global_search'] %}active{% endif %}" aria-expanded="false" aria-haspopup="menu" data-dropdown-toggle>
                             More <span class="caret" aria-hidden="true">&#9662;</span>
                         </button>
                         <div class="dropdown-menu" role="menu" data-dropdown-menu>
                             <a href="{{ url_for('student_v2.global_search') }}" role="menuitem" class="dropdown-item">Global Search</a>
                             <a href="{{ url_for('admin.audit_logs') }}" role="menuitem" class="dropdown-item">Audit Log</a>
+                            <a href="{{ url_for('admin.system_health') }}" role="menuitem" class="dropdown-item">System Health &amp; Backups</a>
                             <a href="{{ url_for('admin.legacy_records') }}" role="menuitem" class="dropdown-item">Legacy Personal Records</a>
                             <span class="dropdown-sep" role="separator"></span>
                             <a href="{{ url_for('admin.profile') }}" role="menuitem" class="dropdown-item">Mentor Profile</a>
@@ -192,7 +193,7 @@
 
     <footer class="site-footer">
         <div class="container footer-flex">
-            <p>Student Assignment &amp; Deadline Tracker V2.0 &middot; 100% Local Institutional Academic Platform (IST)</p>
+            <p>Student Assignment &amp; Deadline Tracker V2.1 Enterprise &middot; 100% Local Institutional Academic Platform (IST)</p>
             {% if current_user %}
                 <span class="footer-role-tag">{{ 'Mentor / Administrator' if is_admin_user else 'Student Account' }}</span>
             {% endif %}

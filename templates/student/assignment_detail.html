@@ -8,7 +8,10 @@
         <h1>{{ assignment.title }}</h1>
         <p class="muted">{{ assignment.subject_name }} ({{ assignment.subject_code }}) &middot; Deadline: <strong>{{ assignment.deadline_date }} {{ assignment.deadline_time }} IST</strong> &middot; <span class="{{ 'overdue-text' if is_overdue else '' }}">{{ countdown }}</span> &middot; Max Marks: {{ assignment.max_marks }}</p>
     </div>
-    <span class="badge badge-priority-{{ assignment.priority|lower }}">{{ assignment.priority }} Priority</span>
+    <div class="page-actions">
+        <a href="{{ url_for('student_v2.export_single_assignment_ics', assignment_id=assignment.id) }}" class="btn btn-outline btn-sm">Add to Calendar (.ics)</a>
+        <span class="badge badge-priority-{{ assignment.priority|lower }}">{{ assignment.priority }} Priority</span>
+    </div>
 </div>
 
 <div class="dashboard-split">
@@ -91,16 +94,24 @@
     {% if submissions %}
         <div class="table-wrap">
             <table>
-                <thead><tr><th>Version</th><th>File</th><th>Submitted (IST)</th><th>Status</th><th>Marks</th><th>Download</th></tr></thead>
+                <thead><tr><th>Version</th><th>File &amp; Hash</th><th>Submitted (IST)</th><th>Status</th><th>Marks</th><th>Actions</th></tr></thead>
                 <tbody>
                     {% for sub in submissions %}
                     <tr>
                         <td class="tabular-num"><strong>v{{ sub.version_number }}</strong></td>
-                        <td>{{ sub.original_filename }} <span class="muted small-text">({{ format_file_size(sub.file_size) }} &middot; {{ sub.file_type }})</span></td>
+                        <td>
+                            {{ sub.original_filename }} <span class="muted small-text">({{ format_file_size(sub.file_size) }} &middot; {{ sub.file_type }})</span>
+                            {% if sub.sha256_hash %}<div class="muted small-text"><code>sha256:{{ sub.sha256_hash[:12] }}&hellip;</code></div>{% endif %}
+                        </td>
                         <td class="tabular-num small-text">{{ format_ist_display(sub.submitted_at) }} {% if sub.is_late %}<span class="badge badge-overdue">Late</span>{% endif %}</td>
                         <td><span class="badge badge-eval-{{ sub.evaluation_status|lower|replace(' ', '-') }}">{{ sub.evaluation_status }}</span></td>
                         <td class="tabular-num">{{ (sub.marks|string + ' / ' + assignment.max_marks|string) if sub.marks is not none else '—' }}</td>
-                        <td><a href="{{ url_for('student_v2.download_own_submission', submission_id=sub.id) }}" class="btn btn-outline btn-sm">Download</a></td>
+                        <td>
+                            <div class="page-actions">
+                                <a href="{{ url_for('student_v2.submission_receipt', submission_id=sub.id) }}" class="btn btn-outline btn-sm">Receipt</a>
+                                <a href="{{ url_for('student_v2.download_own_submission', submission_id=sub.id) }}" class="btn btn-outline btn-sm">Download</a>
+                            </div>
+                        </td>
                     </tr>
                     {% endfor %}
                 </tbody>

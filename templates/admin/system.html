@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% block title %}System Health &amp; Backups &mdash; Mentor Portal{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / System Health</nav>
+        <h1>System Health &amp; Backup Console</h1>
+        <p class="muted">Version <strong>{{ app_version }}</strong> &middot; Live diagnostics, runtime traffic telemetry, security posture, and verified SQLite hot backups.</p>
+    </div>
+    <div class="page-actions">
+        <a href="{{ url_for('healthz') }}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">/healthz JSON</a>
+        <a href="{{ url_for('readyz') }}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">/readyz JSON</a>
+    </div>
+</div>
+
+<section class="stats-grid stats-grid-5">
+    <div class="stat-card {{ 'stat-completed' if db_diag.ok else 'stat-overdue' }}">
+        <span class="stat-label">DB Integrity</span>
+        <strong class="stat-value">{{ 'OK' if db_diag.ok else 'WARN' }}</strong>
+    </div>
+    <div class="stat-card stat-total">
+        <span class="stat-label">Total Requests</span>
+        <strong class="stat-value tabular-num">{{ metrics.total_requests }}</strong>
+    </div>
+    <div class="stat-card stat-progress">
+        <span class="stat-label">Avg Latency</span>
+        <strong class="stat-value tabular-num">{{ metrics.avg_latency_ms }} ms</strong>
+    </div>
+    <div class="stat-card {{ 'stat-overdue' if metrics.status_5xx > 0 else 'stat-completed' }}">
+        <span class="stat-label">5xx Errors</span>
+        <strong class="stat-value tabular-num">{{ metrics.status_5xx }}</strong>
+    </div>
+    <div class="stat-card">
+        <span class="stat-label">DB Size</span>
+        <strong class="stat-value tabular-num">{{ format_file_size(db_diag.size_bytes) }}</strong>
+    </div>
+</section>
+
+<div class="dashboard-split">
+    <section class="card section-card">
+        <h2>Security &amp; Resilience Posture</h2>
+        <ul class="compact-list">
+            {% for chk in security_checks %}
+            <li class="attention-row">
+                <div>
+                    <strong>{{ chk.label }}</strong>
+                    <div class="muted small-text">{{ chk.detail }}</div>
+                </div>
+                <span class="badge {{ 'badge-status-completed' if chk.ok else 'badge-overdue' }}">{{ 'PASS' if chk.ok else 'CHECK' }}</span>
+            </li>
+            {% endfor %}
+        </ul>
+    </section>
+
+    <section class="card section-card">
+        <h2>Runtime Telemetry</h2>
+        <ul class="compact-list">
+            <li class="attention-row"><span>Process Started (IST)</span><strong class="tabular-num small-text">{{ metrics.started_at }}</strong></li>
+            <li class="attention-row"><span>Uptime</span><strong class="tabular-num">{{ metrics.uptime_seconds }} s</strong></li>
+            <li class="attention-row"><span>HTTP 2xx / 3xx / 4xx / 5xx</span><strong class="tabular-num small-text">{{ metrics.status_2xx }} / {{ metrics.status_3xx }} / {{ metrics.status_4xx }} / {{ metrics.status_5xx }}</strong></li>
+            <li class="attention-row"><span>Slow Requests (&ge; 500 ms)</span><strong class="tabular-num">{{ metrics.slow_requests }}</strong></li>
+            <li class="attention-row"><span>Database Schema Tables</span><strong class="tabular-num">{{ db_diag.table_count }}</strong></li>
+            <li class="attention-row"><span>Journal Mode / Pages</span><strong class="tabular-num small-text">{{ db_diag.journal_mode }} &middot; {{ db_diag.page_count }} &times; {{ db_diag.page_size }}B</strong></li>
+        </ul>
+    </section>
+</div>
+
+<section class="card section-card">
+    <div class="section-head">
+        <div>
+            <h2>WAL-Safe SQLite Hot Backups</h2>
+            <p class="muted small-text">Uses <code>sqlite3.backup()</code> for zero-downtime consistent snapshots, verified immediately with <code>PRAGMA integrity_check</code>.</p>
+        </div>
+        <form action="{{ url_for('admin.create_backup') }}" method="post" class="inline-enroll-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="text" name="label" value="manual" maxlength="24" placeholder="Label" class="w-120">
+            <button type="submit" class="btn btn-primary btn-sm">+ Create Backup</button>
+        </form>
+    </div>
+
+    {% if backups %}
+        <div class="table-wrap">
+            <table>
+                <thead><tr><th>Snapshot File</th><th>Size</th><th>Created</th><th>Action</th></tr></thead>
+                <tbody>
+                    {% for b in backups %}
+                    <tr>
+                        <td><code>{{ b.filename }}</code></td>
+                        <td class="tabular-num">{{ format_file_size(b.size_bytes) }}</td>
+                        <td class="small-text tabular-num">{{ b.created_at }}</td>
+                        <td><a href="{{ url_for('admin.download_backup', filename=b.filename) }}" class="btn btn-outline btn-sm">Download</a></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="empty-state">No backups created yet. Click <strong>Create Backup</strong> to snapshot the database safely.</p>
+    {% endif %}
+</section>
+
+<section class="card section-card">
+    <h2>Applied Schema Migrations</h2>
+    {% if db_diag.migrations %}
+        <div class="table-wrap">
+            <table>
+                <thead><tr><th>Version</th><th>Description</th><th>Applied</th></tr></thead>
+                <tbody>
+                    {% for m in db_diag.migrations %}
+                    <tr>
+                        <td><code>{{ m.version }}</code></td>
+                        <td>{{ m.description }}</td>
+                        <td class="small-text tabular-num">{{ m.applied_at }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="empty-state">No migration records found.</p>
+    {% endif %}
+</section>
+{% endblock %}

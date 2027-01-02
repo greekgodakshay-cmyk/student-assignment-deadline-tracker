@@ -1,8 +1,8 @@
-# Test Report — Student Assignment & Deadline Tracker V2.0
+# Test Report — Student Assignment & Deadline Tracker V2.1 Enterprise
 
-**Date**: 2026-12-29  
+**Date**: 2027-01-02  
 **Python**: 3.11.16 (`.venv`)  
-**Result**: **68 passed, 0 failed, 0 skipped** (`pytest tests -v` in 19.11s)  
+**Result**: **74 passed, 0 failed, 0 skipped** (`pytest tests -v` in 22.99s)  
 **Waitress Concurrent Probe**: **20 / 20 HTTP requests succeeded in 0.214s** (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`)
 
 ---
@@ -22,6 +22,7 @@
 | V2.0 File Security (`test_v2_complete.py`) | 1 | PASSED | Accepts PDF/DOCX/TXT; rejects disguised `MZ` EXE, macro-enabled DOCX (`vbaProject.bin`), `.docm`, `.exe`, oversized files |
 | V2.0 Budget Paise Math & CSV Safety (`test_v2_complete.py`) | 1 | PASSED | Exact `0.10 + 0.20 == 30` paise, INR Indian grouping formatting, formula injection prefixing |
 | V2.0 Concurrency under Load (`test_v2_complete.py`) | 1 | PASSED | 20 concurrent threads writing to SQLite WAL + `busy_timeout=10000` with zero lock errors |
+| V2.1 Enterprise Suite (`test_enterprise.py`) | 6 | PASSED | `/healthz` & `/readyz`, `X-Request-ID`/`X-Response-Time-Ms`, unconditional `session_version`, zip-bomb ratio guard, backup creation/integrity/download/RBAC/pruning, batch summary parity, bulk student CSV import/export, submissions CSV & bulk evaluation, grading stats, `.ics` export, submission receipt isolation, legacy convert validation |
 
 ## Real Database Migration Verification
 - Backup saved **before** modifying the active DB at: `%USERPROFILE%\OneDrive\Documents\Student_Assignment_Tracker_BACKUP_v1`

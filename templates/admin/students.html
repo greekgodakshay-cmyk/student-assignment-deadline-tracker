@@ -8,7 +8,59 @@
         <h1>Student Directory</h1>
         <p class="muted">Track enrollment, academic completion, overdue work, and account access ({{ total_count }} matching).</p>
     </div>
+    <div class="page-actions">
+        <a href="{{ url_for('admin.export_students_csv') }}" class="btn btn-outline btn-sm">Export CSV</a>
+    </div>
 </div>
+
+{% if import_creds %}
+<section class="card section-card cred-banner">
+    <div class="section-head">
+        <div>
+            <h2>Temporary Credentials (Shown Once)</h2>
+            <p class="muted small-text">Copy and share these securely with newly imported students. They are hashed with Argon2id and will not be displayed again.</p>
+        </div>
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead><tr><th>Name</th><th>Email</th><th>USN</th><th>Temporary Password</th></tr></thead>
+            <tbody>
+                {% for c in import_creds %}
+                <tr>
+                    <td>{{ c.name }}</td>
+                    <td>{{ c.email }}</td>
+                    <td class="tabular-num">{{ c.usn or '—' }}</td>
+                    <td><code>{{ c.temp_password }}</code></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endif %}
+
+{% if import_skipped %}
+<section class="card section-card">
+    <h3>Skipped Import Rows</h3>
+    <ul class="compact-list small-text muted">
+        {% for msg in import_skipped %}<li>{{ msg }}</li>{% endfor %}
+    </ul>
+</section>
+{% endif %}
+
+<section class="card section-card">
+    <details class="enroll-details">
+        <summary class="text-link"><strong>+ Bulk Import Students from CSV</strong></summary>
+        <div class="enroll-box">
+            <p class="muted small-text">Required columns: <code>name, email</code>. Optional: <code>usn, department, semester, section</code>. Max 200 rows per upload; domain policy &amp; Argon2id hashing enforced automatically.</p>
+            <form method="post" action="{{ url_for('admin.import_students_csv') }}" enctype="multipart/form-data" class="inline-enroll-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="file" name="csv_file" accept=".csv,text/csv" required>
+                <button type="submit" class="btn btn-primary btn-sm">Import CSV</button>
+            </form>
+        </div>
+    </details>
+</section>
 
 <section class="card section-card">
     <form method="get" action="{{ url_for('admin.students') }}" class="filter-bar">

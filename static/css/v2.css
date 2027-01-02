@@ -568,3 +568,94 @@ html.js-ready .reveal-on-scroll:not(.is-revealed) {
     [data-tilt-card] { transform: none !important; }
     .notif-bell-btn.has-unread svg { animation: none !important; }
 }
+
+/* =========================================================================
+ * V2.1 Enterprise Extensions: Bulk Toolbar, Receipts, Ops Console & Print
+ * ========================================================================= */
+.w-120 { width: 120px; }
+
+.bulk-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    background: var(--surface-secondary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+
+.cred-banner {
+    border-left: 4px solid var(--gold);
+}
+
+.bar-chart-compact {
+    height: 140px;
+    margin-top: 12px;
+}
+
+.receipt-card {
+    max-width: 780px;
+    margin: 0 auto;
+    border-top: 4px solid var(--gold);
+}
+.receipt-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+}
+.receipt-header h2 { margin: 4px 0; }
+.receipt-id-box {
+    text-align: right;
+    padding: 10px 14px;
+    background: var(--gold-soft);
+    border: 1px solid rgba(201, 164, 76, 0.45);
+    border-radius: var(--radius-sm);
+}
+.receipt-id-box span {
+    display: block;
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+}
+.receipt-id-box strong {
+    font-size: 1.2rem;
+    color: var(--gold-ink);
+}
+.receipt-grid div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.receipt-hash-box {
+    margin-top: 16px;
+    padding: 10px 14px;
+    background: var(--surface-secondary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+.hash-code {
+    display: block;
+    word-break: break-all;
+    margin-top: 4px;
+    font-size: 0.82rem;
+}
+
+@media print {
+    .site-header, .site-footer, .no-print, .flash-stack {
+        display: none !important;
+    }
+    .main-content {
+        margin: 0;
+        padding: 0;
+        max-width: 100%;
+    }
+    .receipt-card {
+        box-shadow: none !important;
+        border: 1px solid #bbb !important;
+    }
+}

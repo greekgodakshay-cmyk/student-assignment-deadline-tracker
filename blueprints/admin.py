@@ -9,7 +9,10 @@ from __future__ import annotations
 import csv
 import io
 import mimetypes
+import re
+import secrets
 import sqlite3
+import time
 import uuid
 from datetime import date
 from pathlib import Path
@@ -33,11 +36,17 @@ from flask import (
 import database
 from authz import admin_required
 from security import (
+    ARGON2_AVAILABLE,
+    EMAIL_VALIDATOR_AVAILABLE,
     check_password_strength,
     compute_sha256,
     csv_safe_cell,
+    escape_like,
     hash_password,
+    sanitize_download_filename,
     validate_document_upload,
+    validate_internal_redirect,
+    validate_registration_email,
     verify_password,
 )
 from services import format_file_size, safe_original_filename
@@ -45,14 +54,19 @@ from time_utils import format_ist_display, is_past_deadline, now_ist, now_ist_is
 from v2_services import (
     SUBJECT_COLORS,
     SUBJECT_ICONS,
+    _empty_student_summary,
     build_mentor_dashboard_data,
+    compute_assignment_score_stats,
     create_notification,
     distribute_official_assignment,
     enroll_students,
+    get_all_student_official_summaries,
     get_latest_submission_map,
     get_student_official_summary,
     log_audit,
 )
+
+_BACKUP_NAME_RE = re.compile(r"^assignments_[A-Za-z0-9_-]{1,24}_\d{8}_\d{6}_\d{6}\.db$")
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -160,8 +174,8 @@ def students() -> Any:
     clauses = ["u.role = 'STUDENT'"]
     params: list[Any] = []
     if q:
-        like = f"%{q}%"
-        clauses.append("(u.name LIKE ? OR COALESCE(u.usn,'') LIKE ? OR u.email LIKE ?)")
+        like = f"%{escape_like(q)}%"
+        clauses.append("(u.name LIKE ? ESCAPE '\\' OR COALESCE(u.usn,'') LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\')")
         params.extend([like, like, like])
     if dept:
         clauses.append("LOWER(COALESCE(u.department,'')) = LOWER(?)")
@@ -200,16 +214,12 @@ def students() -> Any:
         params,
     ).fetchall()
 
+    # Batch-compute ALL student summaries in O(1) SQL queries (eliminates N+1!)
+    summary_map = get_all_student_official_summaries(db)
     enriched = []
     for r in rows:
         sid = int(r["id"])
-        summary = get_student_official_summary(db, sid)
-        subj_count = int(
-            db.execute(
-                "SELECT COUNT(*) FROM subject_enrollments WHERE student_id = ? AND status = 'Active'",
-                (sid,),
-            ).fetchone()[0]
-        )
+        summary = summary_map.get(sid, _empty_student_summary())
         if completion == "low" and summary["completion_pct"] >= 50:
             continue
         if completion == "mid" and not (50 <= summary["completion_pct"] < 80):
@@ -218,7 +228,7 @@ def students() -> Any:
             continue
         if completion == "attention" and summary["overdue"] == 0 and summary["completion_pct"] >= 50:
             continue
-        enriched.append({**dict(r), **summary, "enrolled_subjects": subj_count})
+        enriched.append({**dict(r), **summary})
 
     if sort == "completion_desc":
         enriched.sort(key=lambda x: (-x["completion_pct"], x["name"].lower()))
@@ -252,6 +262,8 @@ def students() -> Any:
         "SELECT id, name, code FROM academic_subjects WHERE status = 'Active' ORDER BY LOWER(name)"
     ).fetchall()
 
+    import_creds = session.pop("_last_import_creds", None)
+    import_skipped = session.pop("_last_import_skipped", None)
     return render_template(
         "admin/students.html",
         students=page_items,
@@ -271,7 +283,151 @@ def students() -> Any:
         departments=departments,
         sections=sections,
         subjects=all_subjects,
+        import_creds=import_creds,
+        import_skipped=import_skipped,
     )
+
+
+@admin_bp.route("/students/export-csv")
+@admin_required
+def export_students_csv() -> Any:
+    """Export the student directory and official academic progress (zero financial data)."""
+    db = database.get_db()
+    rows = db.execute(
+        """
+        SELECT id, name, usn, email, department, semester, section, is_active, last_login_at, created_at
+        FROM users WHERE role = 'STUDENT' ORDER BY LOWER(name) ASC
+        """
+    ).fetchall()
+    summary_map = get_all_student_official_summaries(db)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "Name", "USN", "Email", "Department", "Semester", "Section",
+        "Account Status", "Enrolled Subjects", "Assigned", "Submitted",
+        "Overdue", "Completion %", "Avg Marks %", "Last Login (IST)",
+    ])
+    for r in rows:
+        sm = summary_map.get(int(r["id"]), _empty_student_summary())
+        writer.writerow([
+            csv_safe_cell(r["name"]),
+            csv_safe_cell(r["usn"] or ""),
+            csv_safe_cell(r["email"]),
+            csv_safe_cell(r["department"] or ""),
+            csv_safe_cell(r["semester"] or ""),
+            csv_safe_cell(r["section"] or ""),
+            csv_safe_cell("Active" if r["is_active"] else "Disabled"),
+            csv_safe_cell(sm["enrolled_subjects"]),
+            csv_safe_cell(sm["total_assigned"]),
+            csv_safe_cell(sm["submitted"]),
+            csv_safe_cell(sm["overdue"]),
+            csv_safe_cell(sm["completion_pct"]),
+            csv_safe_cell(sm["avg_marks_pct"] if sm["avg_marks_pct"] is not None else ""),
+            csv_safe_cell(r["last_login_at"] or ""),
+        ])
+    log_audit(
+        db, g.user["id"], "ADMIN", "students_csv_exported", "user",
+        f"Exported student directory CSV ({len(rows)} student row(s)).", None, request.remote_addr,
+    )
+    db.commit()
+    return Response(
+        buf.getvalue(),
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="student_directory.csv"'},
+    )
+
+
+@admin_bp.route("/students/import-csv", methods=["POST"])
+@admin_required
+def import_students_csv() -> Any:
+    """Bulk-provision student accounts from CSV with offline email policy, dedupe, and Argon2id temp passwords."""
+    file_obj = request.files.get("csv_file")
+    if file_obj is None or not file_obj.filename:
+        flash("Please choose a CSV file to import.", "error")
+        return redirect(url_for("admin.students"))
+    raw_name = file_obj.filename.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if not raw_name.endswith(".csv"):
+        flash("Only .csv files are supported for bulk student import.", "error")
+        return redirect(url_for("admin.students"))
+    raw_bytes = file_obj.read()
+    if len(raw_bytes) == 0 or len(raw_bytes) > 2 * 1024 * 1024:
+        flash("CSV file must be non-empty and under 2 MB.", "error")
+        return redirect(url_for("admin.students"))
+    if b"\x00" in raw_bytes[:4096]:
+        flash("Invalid CSV file (binary content detected).", "error")
+        return redirect(url_for("admin.students"))
+    try:
+        text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        flash("CSV file must be UTF-8 encoded.", "error")
+        return redirect(url_for("admin.students"))
+
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames:
+        flash("CSV header row is missing.", "error")
+        return redirect(url_for("admin.students"))
+    norm_headers = {h.strip().lower(): h for h in reader.fieldnames if h}
+    if "name" not in norm_headers or "email" not in norm_headers:
+        flash("CSV must include at least 'name' and 'email' columns.", "error")
+        return redirect(url_for("admin.students"))
+
+    db = database.get_db()
+    created: list[dict[str, str]] = []
+    skipped: list[str] = []
+    max_rows = 200
+    ts = now_ist_iso()
+
+    for idx, row in enumerate(reader, start=2):
+        if idx - 1 > max_rows:
+            skipped.append(f"Row {idx}+: Stopped after {max_rows} rows per batch.")
+            break
+        name = (row.get(norm_headers["name"]) or "").strip()[:100]
+        raw_email = (row.get(norm_headers["email"]) or "").strip()
+        usn = (row.get(norm_headers.get("usn", ""), "") or "").strip().upper()[:30]
+        dept = (row.get(norm_headers.get("department", ""), "") or "").strip()[:80]
+        sem_raw = (row.get(norm_headers.get("semester", ""), "") or "").strip()
+        section = (row.get(norm_headers.get("section", ""), "") or "").strip().upper()[:20]
+
+        if not name:
+            skipped.append(f"Row {idx}: Missing name.")
+            continue
+        ok, email, err = validate_registration_email(raw_email)
+        if not ok:
+            skipped.append(f"Row {idx} ({raw_email or 'blank'}): {err}")
+            continue
+        semester = int(sem_raw) if sem_raw.isdigit() and 1 <= int(sem_raw) <= 12 else None
+        temp_pw = f"Sat-{secrets.token_urlsafe(9)}"
+        pw_hash = hash_password(temp_pw)
+        try:
+            db.execute(
+                """
+                INSERT INTO users
+                    (name, email, password_hash, role, is_active, usn, department, semester, section, session_version, created_at, updated_at)
+                VALUES (?, ?, ?, 'STUDENT', 1, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (name, email, pw_hash, usn or None, dept or None, semester, section or None, ts, ts),
+            )
+            created.append({"name": name, "email": email, "usn": usn, "temp_password": temp_pw})
+        except sqlite3.IntegrityError:
+            skipped.append(f"Row {idx} ({email}): Duplicate email or USN.")
+
+    if created:
+        log_audit(
+            db, g.user["id"], "ADMIN", "students_bulk_imported", "user",
+            f"Bulk imported {len(created)} student account(s); skipped {len(skipped)} row(s).",
+            None, request.remote_addr,
+        )
+        db.commit()
+
+    # Store one-time plaintext temp credentials strictly in user's admin session to display once
+    if created:
+        session["_last_import_creds"] = created
+        flash(f"Imported {len(created)} student(s) successfully." + (f" Skipped {len(skipped)} row(s)." if skipped else ""), "success")
+    else:
+        flash(f"No students were imported. {len(skipped)} row(s) skipped.", "error")
+    if skipped:
+        session["_last_import_skipped"] = skipped[:20]
+    return redirect(url_for("admin.students"))
 
 
 @admin_bp.route("/students/<int:student_id>")
@@ -413,10 +569,10 @@ def toggle_student_status(student_id: int) -> Any:
     db.execute(
         """
         UPDATE users
-        SET is_active = ?, session_version = session_version + 1, updated_at = CURRENT_TIMESTAMP
+        SET is_active = ?, session_version = session_version + 1, updated_at = ?
         WHERE id = ?
         """,
-        (new_status, student_id),
+        (new_status, now_ist_iso(), student_id),
     )
     action_word = "reactivated" if new_status == 1 else "deactivated"
     log_audit(
@@ -910,6 +1066,7 @@ def _save_assignment_form(
     # Optional mentor reference file upload
     att_orig = existing["attachment_original_name"] if existing else None
     att_stored = existing["attachment_stored_name"] if existing else None
+    old_att_to_cleanup: Optional[str] = None
     att_size = existing["attachment_file_size"] if existing else None
     att_ctype = existing["attachment_content_type"] if existing else None
 
@@ -928,6 +1085,8 @@ def _save_assignment_form(
             stored = f"{uuid.uuid4().hex}.{ext}"
             target = _safe_folder_path("MATERIALS_FOLDER", stored)
             target.write_bytes(raw_bytes)
+            if existing and existing["attachment_stored_name"] and existing["attachment_stored_name"] != stored:
+                old_att_to_cleanup = existing["attachment_stored_name"]
             att_orig = safe_original_filename(file_obj.filename)
             att_stored = stored
             att_size = len(raw_bytes)
@@ -1012,6 +1171,13 @@ def _save_assignment_form(
             distribute_official_assignment(db, aid, targets, notify=True)
 
     db.commit()
+    if old_att_to_cleanup:
+        try:
+            old_path = _safe_folder_path("MATERIALS_FOLDER", old_att_to_cleanup)
+            if old_path.is_file():
+                old_path.unlink()
+        except Exception:
+            pass
     flash(
         f"Assignment '{title}' {'published and distributed!' if status == 'Published' else 'saved.'}",
         "success",
@@ -1060,10 +1226,12 @@ def assignment_detail(assignment_id: int) -> Any:
             }
         )
 
+    score_stats = compute_assignment_score_stats(rows, float(asg["max_marks"]))
     return render_template(
         "admin/assignment_detail.html",
         assignment=asg,
         recipients=rows,
+        score_stats=score_stats,
         format_file_size=format_file_size,
     )
 
@@ -1199,7 +1367,12 @@ def download_material(assignment_id: int) -> Any:
     path = _safe_folder_path("MATERIALS_FOLDER", asg["attachment_stored_name"])
     if not path.is_file():
         abort(404)
-    return send_file(path, as_attachment=True, download_name=asg["attachment_original_name"] or "material", mimetype=asg["attachment_content_type"] or "application/octet-stream")
+    return send_file(
+        path,
+        as_attachment=True,
+        download_name=sanitize_download_filename(asg["attachment_original_name"], "material"),
+        mimetype=asg["attachment_content_type"] or "application/octet-stream",
+    )
 
 
 @admin_bp.route("/assignments/<int:assignment_id>/export-csv")
@@ -1242,6 +1415,12 @@ def export_assignment_csv(assignment_id: int) -> Any:
             csv_safe_cell(asg["max_marks"]),
             csv_safe_cell(sub["feedback"] if (sub and sub["feedback"]) else ""),
         ])
+    log_audit(
+        db, g.user["id"], "ADMIN", "assignment_csv_exported", "official_assignment",
+        f"Exported submission report CSV for '{asg['title']}' ({len(recipients)} row(s)).",
+        assignment_id, request.remote_addr,
+    )
+    db.commit()
     filename = f"submission_report_{assignment_id}.csv"
     return Response(buf.getvalue(), mimetype="text/csv; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
@@ -1257,6 +1436,8 @@ def submissions() -> Any:
     status_filter = (request.args.get("status") or "All").strip()
     late_filter = (request.args.get("late") or "").strip()
     assignment_filter = (request.args.get("assignment_id") or "").strip()
+    subject_filter = (request.args.get("subject_id") or "").strip()
+    q = (request.args.get("q") or "").strip()
 
     clauses = []
     params: list[Any] = []
@@ -1270,6 +1451,16 @@ def submissions() -> Any:
     if assignment_filter.isdigit():
         clauses.append("sub.assignment_id = ?")
         params.append(int(assignment_filter))
+    if subject_filter.isdigit():
+        clauses.append("oa.subject_id = ?")
+        params.append(int(subject_filter))
+    if q:
+        like = f"%{escape_like(q)}%"
+        clauses.append(
+            "(u.name LIKE ? ESCAPE '\\' OR COALESCE(u.usn,'') LIKE ? ESCAPE '\\' "
+            "OR oa.title LIKE ? ESCAPE '\\' OR sub.original_filename LIKE ? ESCAPE '\\')"
+        )
+        params.extend([like, like, like, like])
 
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
     rows = db.execute(
@@ -1290,14 +1481,130 @@ def submissions() -> Any:
     ).fetchall()
 
     assignments_list = db.execute("SELECT id, title FROM official_assignments ORDER BY created_at DESC").fetchall()
+    subjects_list = db.execute("SELECT id, name, code FROM academic_subjects ORDER BY LOWER(name)").fetchall()
     return render_template(
         "admin/submissions.html",
         submissions=rows,
         assignments=assignments_list,
-        filters={"status": status_filter, "late": late_filter, "assignment_id": assignment_filter},
+        subjects=subjects_list,
+        filters={"status": status_filter, "late": late_filter, "assignment_id": assignment_filter, "subject_id": subject_filter, "q": q},
         format_file_size=format_file_size,
         format_ist_display=format_ist_display,
     )
+
+
+@admin_bp.route("/submissions/export-csv")
+@admin_required
+def export_submissions_csv() -> Any:
+    """Export submissions queue as formula-safe CSV (audit logged)."""
+    db = database.get_db()
+    rows = db.execute(
+        """
+        SELECT sub.*, u.name AS student_name, u.usn AS student_usn, u.email AS student_email,
+               oa.title AS assignment_title, oa.max_marks, s.name AS subject_name, s.code AS subject_code
+        FROM submissions sub
+        JOIN users u ON u.id = sub.student_id
+        JOIN official_assignments oa ON oa.id = sub.assignment_id
+        JOIN academic_subjects s ON s.id = oa.subject_id
+        ORDER BY sub.submitted_at DESC, sub.id DESC
+        """
+    ).fetchall()
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "Submission ID", "Student", "USN", "Subject", "Assignment",
+        "Version", "Filename", "SHA-256", "Submitted (IST)", "Late",
+        "Status", "Marks", "Max Marks", "Feedback",
+    ])
+    for r in rows:
+        writer.writerow([
+            csv_safe_cell(r["id"]),
+            csv_safe_cell(r["student_name"]),
+            csv_safe_cell(r["student_usn"] or ""),
+            csv_safe_cell(f"{r['subject_name']} ({r['subject_code']})"),
+            csv_safe_cell(r["assignment_title"]),
+            csv_safe_cell(r["version_number"]),
+            csv_safe_cell(r["original_filename"]),
+            csv_safe_cell(r["sha256_hash"] or ""),
+            csv_safe_cell(r["submitted_at"]),
+            csv_safe_cell("Yes" if r["is_late"] else "No"),
+            csv_safe_cell(r["evaluation_status"]),
+            csv_safe_cell(r["marks"] if r["marks"] is not None else ""),
+            csv_safe_cell(r["max_marks"]),
+            csv_safe_cell(r["feedback"] or ""),
+        ])
+    log_audit(
+        db, g.user["id"], "ADMIN", "submissions_csv_exported", "submission",
+        f"Exported submissions CSV ({len(rows)} row(s)).", None, request.remote_addr,
+    )
+    db.commit()
+    return Response(
+        buf.getvalue(),
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="submissions_export.csv"'},
+    )
+
+
+@admin_bp.route("/submissions/bulk-evaluate", methods=["POST"])
+@admin_required
+def bulk_evaluate_submissions() -> Any:
+    """Batch-transition selected submissions to Under Review or Returned for Revision."""
+    db = database.get_db()
+    target_status = (request.form.get("bulk_status") or "").strip()
+    if target_status not in ("Under Review", "Returned for Revision"):
+        flash("Select a valid bulk action (Under Review or Returned for Revision).", "error")
+        return redirect(url_for("admin.submissions"))
+    raw_ids = request.form.getlist("submission_ids")
+    ids = sorted({int(x) for x in raw_ids if str(x).isdigit()})
+    if not ids:
+        flash("Select at least one submission first.", "error")
+        return redirect(url_for("admin.submissions"))
+    feedback = (request.form.get("bulk_feedback") or "").strip()[:2000]
+    ts = now_ist_iso()
+    updated = 0
+    for sid in ids:
+        sub = db.execute(
+            """
+            SELECT sub.id, sub.student_id, sub.assignment_id, oa.title AS assignment_title
+            FROM submissions sub JOIN official_assignments oa ON oa.id = sub.assignment_id
+            WHERE sub.id = ?
+            """,
+            (sid,),
+        ).fetchone()
+        if sub is None:
+            continue
+        db.execute(
+            """
+            UPDATE submissions
+            SET evaluation_status = ?, feedback = COALESCE(NULLIF(?, ''), feedback),
+                evaluated_by = ?, evaluated_at = ?
+            WHERE id = ?
+            """,
+            (target_status, feedback, g.user["id"], ts, sid),
+        )
+        db.execute(
+            "UPDATE assignment_recipients SET progress_status = ?, updated_at = ? WHERE assignment_id = ? AND student_id = ?",
+            (target_status, ts, sub["assignment_id"], sub["student_id"]),
+        )
+        if target_status == "Returned for Revision":
+            create_notification(
+                db, int(sub["student_id"]), "revision",
+                f"Revision Requested: {sub['assignment_title']}",
+                feedback[:180] or "Your mentor returned this submission for revision.",
+                dedupe_key=f"rev:{sid}:{ts}",
+                link_url=f"/my-assignments/{sub['assignment_id']}",
+            )
+        updated += 1
+    if updated:
+        log_audit(
+            db, g.user["id"], "ADMIN", "submissions_bulk_evaluated", "submission",
+            f"Bulk updated {updated} submission(s) to {target_status}.", None, request.remote_addr,
+        )
+        db.commit()
+        flash(f"Updated {updated} submission(s) to {target_status}.", "success")
+    else:
+        flash("No matching submissions found.", "error")
+    return redirect(url_for("admin.submissions"))
 
 
 @admin_bp.route("/submissions/<int:submission_id>/download")
@@ -1313,7 +1620,7 @@ def download_submission(submission_id: int) -> Any:
     return send_file(
         path,
         as_attachment=True,
-        download_name=sub["original_filename"],
+        download_name=sanitize_download_filename(sub["original_filename"], "submission"),
         mimetype=sub["content_type"] or "application/octet-stream",
     )
 
@@ -1404,8 +1711,8 @@ def evaluate_submission(submission_id: int) -> Any:
     )
     db.commit()
     flash(f"Submission marked as {eval_status}.", "success")
-    next_url = request.form.get("next_url", "")
-    if next_url and next_url.startswith("/admin/"):
+    next_url = validate_internal_redirect(request.form.get("next_url", ""), required_prefix="/admin/")
+    if next_url:
         return redirect(next_url)
     return redirect(url_for("admin.submissions"))
 
@@ -1487,10 +1794,16 @@ def announcements() -> Any:
 @admin_required
 def toggle_pin_announcement(ann_id: int) -> Any:
     db = database.get_db()
-    row = db.execute("SELECT id, is_pinned FROM announcements WHERE id = ?", (ann_id,)).fetchone()
+    row = db.execute("SELECT id, title, is_pinned FROM announcements WHERE id = ?", (ann_id,)).fetchone()
     if row is None:
         abort(404)
-    db.execute("UPDATE announcements SET is_pinned = ?, updated_at = ? WHERE id = ?", (0 if row["is_pinned"] else 1, now_ist_iso(), ann_id))
+    new_pin = 0 if row["is_pinned"] else 1
+    db.execute("UPDATE announcements SET is_pinned = ?, updated_at = ? WHERE id = ?", (new_pin, now_ist_iso(), ann_id))
+    log_audit(
+        db, g.user["id"], "ADMIN", "announcement_pinned" if new_pin else "announcement_unpinned",
+        "announcement", f"{'Pinned' if new_pin else 'Unpinned'} announcement '{row['title']}'.",
+        ann_id, request.remote_addr,
+    )
     db.commit()
     return redirect(url_for("admin.announcements"))
 
@@ -1499,7 +1812,14 @@ def toggle_pin_announcement(ann_id: int) -> Any:
 @admin_required
 def archive_announcement(ann_id: int) -> Any:
     db = database.get_db()
+    row = db.execute("SELECT id, title FROM announcements WHERE id = ?", (ann_id,)).fetchone()
+    if row is None:
+        abort(404)
     db.execute("UPDATE announcements SET status = 'Archived', updated_at = ? WHERE id = ?", (now_ist_iso(), ann_id))
+    log_audit(
+        db, g.user["id"], "ADMIN", "announcement_archived", "announcement",
+        f"Archived announcement '{row['title']}'.", ann_id, request.remote_addr,
+    )
     db.commit()
     flash("Announcement archived.", "success")
     return redirect(url_for("admin.announcements"))
@@ -1521,16 +1841,200 @@ def analytics() -> Any:
 @admin_required
 def audit_logs() -> Any:
     db = database.get_db()
+    q = (request.args.get("q") or "").strip()
+    role_filter = (request.args.get("role") or "").strip().upper()
+    action_filter = (request.args.get("action") or "").strip()
+    try:
+        page = max(1, int(request.args.get("page") or "1"))
+    except ValueError:
+        page = 1
+    per_page = 50
+
+    clauses = []
+    params: list[Any] = []
+    if q:
+        like = f"%{escape_like(q)}%"
+        clauses.append("(al.summary LIKE ? ESCAPE '\\' OR al.action LIKE ? ESCAPE '\\' OR COALESCE(u.name,'') LIKE ? ESCAPE '\\')")
+        params.extend([like, like, like])
+    if role_filter in ("ADMIN", "STUDENT", "SYSTEM"):
+        clauses.append("al.actor_role = ?")
+        params.append(role_filter)
+    if action_filter:
+        clauses.append("al.action = ?")
+        params.append(action_filter)
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+
+    total_count = int(
+        db.execute(
+            f"SELECT COUNT(*) FROM audit_logs al LEFT JOIN users u ON u.id = al.actor_id {where}",
+            params,
+        ).fetchone()[0]
+    )
+    total_pages = max(1, (total_count + per_page - 1) // per_page)
+    page = min(page, total_pages)
+    offset = (page - 1) * per_page
+
     rows = db.execute(
-        """
+        f"""
         SELECT al.*, u.name AS actor_name
         FROM audit_logs al
         LEFT JOIN users u ON u.id = al.actor_id
+        {where}
         ORDER BY al.created_at DESC, al.id DESC
-        LIMIT 200
+        LIMIT ? OFFSET ?
+        """,
+        [*params, per_page, offset],
+    ).fetchall()
+    distinct_actions = [
+        r[0] for r in db.execute("SELECT DISTINCT action FROM audit_logs ORDER BY action ASC").fetchall()
+    ]
+    return render_template(
+        "admin/audit.html",
+        logs=rows,
+        total_count=total_count,
+        page=page,
+        total_pages=total_pages,
+        distinct_actions=distinct_actions,
+        filters={"q": q, "role": role_filter, "action": action_filter},
+    )
+
+
+@admin_bp.route("/audit/export-csv")
+@admin_required
+def export_audit_csv() -> Any:
+    """Export audit trail as formula-safe CSV (records the export event itself)."""
+    db = database.get_db()
+    rows = db.execute(
+        """
+        SELECT al.id, al.created_at, u.name AS actor_name, al.actor_role,
+               al.action, al.entity_type, al.entity_id, al.summary, al.ip_address
+        FROM audit_logs al LEFT JOIN users u ON u.id = al.actor_id
+        ORDER BY al.created_at DESC, al.id DESC
+        LIMIT 2000
         """
     ).fetchall()
-    return render_template("admin/audit.html", logs=rows)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["ID", "Timestamp", "Actor", "Role", "Action", "Entity Type", "Entity ID", "Summary", "IP Address"])
+    for r in rows:
+        writer.writerow([
+            csv_safe_cell(r["id"]),
+            csv_safe_cell(r["created_at"]),
+            csv_safe_cell(r["actor_name"] or "System"),
+            csv_safe_cell(r["actor_role"]),
+            csv_safe_cell(r["action"]),
+            csv_safe_cell(r["entity_type"]),
+            csv_safe_cell(r["entity_id"] if r["entity_id"] is not None else ""),
+            csv_safe_cell(r["summary"]),
+            csv_safe_cell(r["ip_address"] or ""),
+        ])
+    log_audit(
+        db, g.user["id"], "ADMIN", "audit_csv_exported", "audit_log",
+        f"Exported audit log CSV ({len(rows)} row(s)).", None, request.remote_addr,
+    )
+    db.commit()
+    return Response(
+        buf.getvalue(),
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="audit_log.csv"'},
+    )
+
+
+@admin_bp.route("/system")
+@admin_required
+def system_health() -> Any:
+    """Enterprise operations console: DB integrity, WAL status, runtime metrics, and hot backups."""
+    db_diag = database.verify_db_integrity(current_app.config["DATABASE_PATH"])
+    backups = database.list_backups(current_app.config["BACKUP_FOLDER"])
+
+    ext = current_app.extensions.get("sat_metrics", {})
+    lock = ext.get("lock")
+    raw_data = ext.get("data", {})
+    if lock:
+        with lock:
+            m = dict(raw_data)
+    else:
+        m = dict(raw_data)
+    total_req = int(m.get("total_requests", 0))
+    avg_ms = round(float(m.get("total_duration_ms", 0.0)) / total_req, 1) if total_req > 0 else 0.0
+    uptime_s = round(time.monotonic() - float(ext.get("started_at_monotonic", time.monotonic())), 1)
+
+    metrics = {
+        "total_requests": total_req,
+        "status_2xx": int(m.get("status_2xx", 0)),
+        "status_3xx": int(m.get("status_3xx", 0)),
+        "status_4xx": int(m.get("status_4xx", 0)),
+        "status_5xx": int(m.get("status_5xx", 0)),
+        "slow_requests": int(m.get("slow_requests", 0)),
+        "avg_latency_ms": avg_ms,
+        "uptime_seconds": uptime_s,
+        "started_at": ext.get("started_at_iso", "—"),
+    }
+
+    security_checks = [
+        {"label": "Argon2id Password Hashing", "ok": ARGON2_AVAILABLE, "detail": "64 MiB memory-hard"},
+        {"label": "Offline RFC Email Validator", "ok": EMAIL_VALIDATOR_AVAILABLE, "detail": "check_deliverability=False"},
+        {"label": "SQLite WAL Concurrency", "ok": db_diag["journal_mode"] == "WAL", "detail": db_diag["journal_mode"]},
+        {"label": "Foreign Keys Enforced", "ok": db_diag["foreign_keys"], "detail": "PRAGMA foreign_keys=ON"},
+        {"label": "DB Integrity Check", "ok": db_diag["ok"], "detail": db_diag["integrity"]},
+        {"label": "Global Rate Limiter", "ok": bool(current_app.config.get("RATE_LIMIT_ENABLED", True)), "detail": f"{current_app.config.get('GLOBAL_RATE_LIMIT_MAX', 240)} req/min"},
+        {"label": "Session HttpOnly & SameSite", "ok": bool(current_app.config.get("SESSION_COOKIE_HTTPONLY", True)), "detail": f"SameSite={current_app.config.get('SESSION_COOKIE_SAMESITE', 'Lax')}"},
+    ]
+
+    return render_template(
+        "admin/system.html",
+        db_diag=db_diag,
+        backups=backups,
+        metrics=metrics,
+        security_checks=security_checks,
+        app_version=current_app.config.get("APP_VERSION", "2.1.0"),
+        format_file_size=format_file_size,
+    )
+
+
+@admin_bp.route("/system/backup", methods=["POST"])
+@admin_required
+def create_backup() -> Any:
+    """Trigger an atomic, integrity-verified SQLite hot backup snapshot."""
+    label = (request.form.get("label") or "manual").strip()
+    try:
+        info = database.create_hot_backup(
+            current_app.config["DATABASE_PATH"],
+            current_app.config["BACKUP_FOLDER"],
+            max_retained=int(current_app.config.get("MAX_BACKUPS_RETAINED", 20)),
+            label=label,
+        )
+    except Exception as exc:
+        flash(f"Backup failed: {exc}", "error")
+        return redirect(url_for("admin.system_health"))
+
+    db = database.get_db()
+    log_audit(
+        db, g.user["id"], "ADMIN", "db_backup_created", "system",
+        f"Created verified SQLite backup '{info['filename']}' ({format_file_size(info['size_bytes'])}, sha256={info['sha256'][:12]}).",
+        None, request.remote_addr,
+    )
+    db.commit()
+    flash(f"Verified backup created: {info['filename']} (SHA-256: {info['sha256'][:12]}…).", "success")
+    return redirect(url_for("admin.system_health"))
+
+
+@admin_bp.route("/system/backups/<filename>/download")
+@admin_required
+def download_backup(filename: str) -> Any:
+    """Download a verified SQLite backup snapshot (strict filename allowlist + path jail)."""
+    if not _BACKUP_NAME_RE.match(filename):
+        abort(400)
+    path = _safe_folder_path("BACKUP_FOLDER", filename)
+    if not path.is_file():
+        abort(404)
+    db = database.get_db()
+    log_audit(
+        db, g.user["id"], "ADMIN", "db_backup_downloaded", "system",
+        f"Downloaded SQLite backup '{filename}'.", None, request.remote_addr,
+    )
+    db.commit()
+    return send_file(path, as_attachment=True, download_name=filename, mimetype="application/x-sqlite3")
 
 
 @admin_bp.route("/profile", methods=["GET", "POST"])
@@ -1634,6 +2138,9 @@ def convert_legacy_assignment(assignment_id: int) -> Any:
         target_sid = int(request.form.get("target_subject_id") or "0")
     except ValueError:
         flash("Select a target official subject.", "error")
+        return redirect(url_for("admin.legacy_records"))
+    if db.execute("SELECT 1 FROM academic_subjects WHERE id = ?", (target_sid,)).fetchone() is None:
+        flash("Selected official subject does not exist.", "error")
         return redirect(url_for("admin.legacy_records"))
     ts = now_ist_iso()
     cur = db.execute(

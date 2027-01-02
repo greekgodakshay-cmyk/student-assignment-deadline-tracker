@@ -1,6 +1,8 @@
+import hashlib
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from flask import Flask, current_app, g
 
@@ -240,7 +242,7 @@ def migrate_db(conn: sqlite3.Connection, run_promotion: bool = True) -> None:
 
 def init_db(app: Flask) -> None:
     """Ensure storage folders exist, initialize tables, and apply safe migrations."""
-    for folder_key in ("UPLOAD_FOLDER", "SUBMISSIONS_FOLDER", "MATERIALS_FOLDER"):
+    for folder_key in ("UPLOAD_FOLDER", "SUBMISSIONS_FOLDER", "MATERIALS_FOLDER", "BACKUP_FOLDER"):
         folder = app.config.get(folder_key)
         if folder:
             Path(folder).mkdir(parents=True, exist_ok=True)
@@ -272,3 +274,131 @@ def init_app(app: Flask) -> None:
     """Register teardown handler and initialize the schema on startup."""
     app.teardown_appcontext(close_db)
     init_db(app)
+
+
+# ---------------------------------------------------------------------------
+# Enterprise Database Operations: Integrity Check & WAL-Safe Hot Backups
+# ---------------------------------------------------------------------------
+
+def verify_db_integrity(database_path: str) -> dict[str, Any]:
+    """Run read-only integrity and operational health diagnostics on the SQLite DB."""
+    db_file = Path(database_path)
+    exists = db_file.is_file()
+    size_bytes = db_file.stat().st_size if exists else 0
+    conn = get_connection(database_path)
+    try:
+        integrity_rows = conn.execute("PRAGMA integrity_check").fetchall()
+        integrity_messages = [str(r[0]) for r in integrity_rows]
+        ok = integrity_messages == ["ok"]
+        journal_mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).upper()
+        fk_enabled = bool(conn.execute("PRAGMA foreign_keys").fetchone()[0])
+        page_count = int(conn.execute("PRAGMA page_count").fetchone()[0])
+        page_size = int(conn.execute("PRAGMA page_size").fetchone()[0])
+        table_count = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchone()[0]
+        )
+        migrations = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT version, description, applied_at FROM schema_migrations ORDER BY version ASC"
+            ).fetchall()
+        ]
+        return {
+            "ok": ok,
+            "integrity": "ok" if ok else "; ".join(integrity_messages[:5]),
+            "journal_mode": journal_mode,
+            "foreign_keys": fk_enabled,
+            "page_count": page_count,
+            "page_size": page_size,
+            "size_bytes": size_bytes,
+            "table_count": table_count,
+            "migrations": migrations,
+        }
+    finally:
+        conn.close()
+
+
+def create_hot_backup(
+    database_path: str,
+    backup_dir: str,
+    max_retained: int = 20,
+    label: str = "manual",
+) -> dict[str, Any]:
+    """Create a consistent, zero-downtime SQLite backup using sqlite3.backup().
+
+    Verifies backup integrity and computes SHA-256 checksum before returning.
+    Automatically prunes oldest backups beyond `max_retained`.
+    """
+    bdir = Path(backup_dir).resolve()
+    bdir.mkdir(parents=True, exist_ok=True)
+    safe_label = "".join(ch for ch in (label or "manual") if ch.isalnum() or ch in ("-", "_"))[:24] or "manual"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+    backup_name = f"assignments_{safe_label}_{stamp}.db"
+    target = (bdir / backup_name).resolve()
+    if not target.is_relative_to(bdir):
+        raise ValueError("Invalid backup target path.")
+
+    src = get_connection(database_path)
+    dst = sqlite3.connect(str(target), timeout=15.0)
+    try:
+        src.backup(dst)
+        dst.commit()
+    finally:
+        dst.close()
+        src.close()
+
+    # Verify the newly created backup file before trusting it
+    check = sqlite3.connect(str(target), timeout=10.0)
+    try:
+        msg = str(check.execute("PRAGMA integrity_check").fetchone()[0])
+        if msg != "ok":
+            target.unlink(missing_ok=True)
+            raise RuntimeError(f"Backup integrity check failed: {msg}")
+    finally:
+        check.close()
+
+    raw = target.read_bytes()
+    sha256 = hashlib.sha256(raw).hexdigest()
+
+    # Prune oldest backups beyond retention limit (sort by mtime then filename for determinism)
+    if max_retained > 0:
+        existing = sorted(
+            bdir.glob("assignments_*.db"),
+            key=lambda p: (p.stat().st_mtime_ns, p.name),
+            reverse=True,
+        )
+        for old in existing[max_retained:]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+
+    return {
+        "filename": backup_name,
+        "path": str(target),
+        "size_bytes": len(raw),
+        "sha256": sha256,
+        "integrity": "ok",
+    }
+
+
+def list_backups(backup_dir: str) -> list[dict[str, Any]]:
+    """List verified backup snapshots newest-first (without exposing absolute host paths)."""
+    bdir = Path(backup_dir)
+    if not bdir.is_dir():
+        return []
+    items: list[dict[str, Any]] = []
+    for p in sorted(bdir.glob("assignments_*.db"), key=lambda f: (f.stat().st_mtime_ns, f.name), reverse=True):
+        if not p.is_file():
+            continue
+        st = p.stat()
+        items.append(
+            {
+                "filename": p.name,
+                "size_bytes": st.st_size,
+                "created_at": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+            }
+        )
+    return items

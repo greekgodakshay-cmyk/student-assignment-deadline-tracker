@@ -42,6 +42,33 @@
 </div>
 
 <section class="card section-card">
+    <div class="section-head">
+        <h2>Grading &amp; Timeliness Analytics</h2>
+        <span class="muted small-text tabular-num">{{ score_stats.submitted }} / {{ score_stats.total_recipients }} submitted ({{ score_stats.submission_rate_pct }}%)</span>
+    </div>
+    <div class="stats-grid stats-grid-5">
+        <div class="stat-card stat-completed"><span class="stat-label">On Time</span><strong class="stat-value tabular-num">{{ score_stats.on_time }}</strong></div>
+        <div class="stat-card stat-overdue"><span class="stat-label">Late / Overdue</span><strong class="stat-value tabular-num">{{ score_stats.late }} / {{ score_stats.overdue }}</strong></div>
+        <div class="stat-card stat-total"><span class="stat-label">Mean Score</span><strong class="stat-value tabular-num">{{ score_stats.mean_score if score_stats.mean_score is not none else '—' }}</strong></div>
+        <div class="stat-card stat-progress"><span class="stat-label">Median Score</span><strong class="stat-value tabular-num">{{ score_stats.median_score if score_stats.median_score is not none else '—' }}</strong></div>
+        <div class="stat-card"><span class="stat-label">Range / &sigma;</span><strong class="stat-value tabular-num small-text">{% if score_stats.min_score is not none %}{{ score_stats.min_score }}&ndash;{{ score_stats.max_score }} (&sigma;={{ score_stats.std_dev }}){% else %}—{% endif %}</strong></div>
+    </div>
+    {% if score_stats.evaluated_count > 0 %}
+    <div class="bar-chart bar-chart-compact">
+        {% for b in score_stats.distribution %}
+        <div class="bar-col" title="{{ b.label }}: {{ b.count }} student(s)">
+            <div class="bar-stack">
+                <div class="bar-fill" style="height: {{ ((b.count * 100) / score_stats.max_bucket) | round }}%;"></div>
+            </div>
+            <span class="bar-count tabular-num">{{ b.count }}</span>
+            <span class="bar-label">{{ b.label }}</span>
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+</section>
+
+<section class="card section-card">
     <div class="section-head"><h2>Student Submissions ({{ recipients|length }} assigned)</h2></div>
     {% if recipients %}
         <div class="table-wrap">

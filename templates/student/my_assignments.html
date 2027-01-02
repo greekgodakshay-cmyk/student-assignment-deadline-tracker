@@ -8,7 +8,10 @@
         <h1>Official Assignments</h1>
         <p class="muted">Coursework published by your mentor with server-verified document submissions (IST).</p>
     </div>
-    <a href="{{ url_for('assignments') }}" class="btn btn-outline btn-sm">Personal Tasks &rarr;</a>
+    <div class="page-actions">
+        <a href="{{ url_for('student_v2.export_calendar_ics') }}" class="btn btn-outline btn-sm">Export Calendar (.ics)</a>
+        <a href="{{ url_for('assignments') }}" class="btn btn-outline btn-sm">Personal Tasks &rarr;</a>
+    </div>
 </div>
 
 <section class="card section-card">

@@ -6,9 +6,32 @@
     <div>
         <nav class="breadcrumbs"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / Audit Log</nav>
         <h1>Institutional Audit Trail</h1>
-        <p class="muted">Security and academic event history. Never records passwords, hashes, financial values, or file contents.</p>
+        <p class="muted">Security and academic event history ({{ total_count }} matching). Never records passwords, hashes, financial values, or file contents.</p>
+    </div>
+    <div class="page-actions">
+        <a href="{{ url_for('admin.export_audit_csv') }}" class="btn btn-outline btn-sm">Export CSV</a>
     </div>
 </div>
+
+<section class="card section-card">
+    <form method="get" action="{{ url_for('admin.audit_logs') }}" class="filter-bar">
+        <input type="search" name="q" value="{{ filters.q }}" placeholder="Search summary, action, or actor..." class="search-grow">
+        <select name="role">
+            <option value="">All Roles</option>
+            <option value="ADMIN" {% if filters.role == 'ADMIN' %}selected{% endif %}>ADMIN</option>
+            <option value="STUDENT" {% if filters.role == 'STUDENT' %}selected{% endif %}>STUDENT</option>
+            <option value="SYSTEM" {% if filters.role == 'SYSTEM' %}selected{% endif %}>SYSTEM</option>
+        </select>
+        <select name="action">
+            <option value="">All Actions</option>
+            {% for act in distinct_actions %}
+            <option value="{{ act }}" {% if filters.action == act %}selected{% endif %}>{{ act }}</option>
+            {% endfor %}
+        </select>
+        <button type="submit" class="btn btn-primary btn-sm">Filter</button>
+        <a href="{{ url_for('admin.audit_logs') }}" class="btn btn-outline btn-sm">Reset</a>
+    </form>
+</section>
 
 <section class="card section-card">
     {% if logs %}
@@ -28,8 +51,15 @@
                 </tbody>
             </table>
         </div>
+        {% if total_pages > 1 %}
+        <div class="pagination-bar">
+            {% if page > 1 %}<a href="{{ url_for('admin.audit_logs', page=page-1, **filters) }}" class="btn btn-outline btn-sm">&larr; Prev</a>{% endif %}
+            <span class="muted tabular-num">Page {{ page }} of {{ total_pages }}</span>
+            {% if page < total_pages %}<a href="{{ url_for('admin.audit_logs', page=page+1, **filters) }}" class="btn btn-outline btn-sm">Next &rarr;</a>{% endif %}
+        </div>
+        {% endif %}
     {% else %}
-        <p class="empty-state">No audit records recorded yet.</p>
+        <p class="empty-state">No audit records match the selected filters.</p>
     {% endif %}
 </section>
 {% endblock %}

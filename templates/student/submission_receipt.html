@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Submission Receipt #{{ receipt.id }} &mdash; Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head no-print">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('dashboard') }}">Dashboard</a> / <a href="{{ url_for('student_v2.my_assignments') }}">My Assignments</a> / <a href="{{ url_for('student_v2.my_assignment_detail', assignment_id=receipt.assignment_id) }}">{{ receipt.assignment_title }}</a> / Receipt</nav>
+        <h1>Submission Receipt</h1>
+    </div>
+    <div class="page-actions">
+        <button type="button" class="btn btn-primary btn-sm" onclick="window.print()">Print / Save PDF</button>
+        <a href="{{ url_for('student_v2.download_own_submission', submission_id=receipt.id) }}" class="btn btn-outline btn-sm">Download File</a>
+    </div>
+</div>
+
+<section class="card section-card receipt-card">
+    <div class="receipt-header">
+        <div>
+            <span class="role-eyebrow">Official Verification Receipt</span>
+            <h2>Student Assignment &amp; Deadline Tracker</h2>
+            <p class="muted small-text">Server-verified institutional submission record (Asia/Kolkata IST).</p>
+        </div>
+        <div class="receipt-id-box tabular-num">
+            <span>Receipt ID</span>
+            <strong>SAT-{{ '%06d'|format(receipt.id) }}</strong>
+        </div>
+    </div>
+
+    <hr class="soft-divider">
+
+    <div class="form-grid-2 receipt-grid">
+        <div><span class="muted small-text">Student Name</span><strong>{{ receipt.student_name }}</strong></div>
+        <div><span class="muted small-text">USN / Student ID</span><strong class="tabular-num">{{ receipt.student_usn or '—' }}</strong></div>
+        <div><span class="muted small-text">Department / Sem / Section</span><strong>{{ receipt.student_department or '—' }}{% if receipt.student_semester %} &middot; Sem {{ receipt.student_semester }}{% endif %}{% if receipt.student_section %} ({{ receipt.student_section }}){% endif %}</strong></div>
+        <div><span class="muted small-text">Email</span><strong>{{ receipt.student_email }}</strong></div>
+        <div><span class="muted small-text">Subject</span><strong>{{ receipt.subject_name }} ({{ receipt.subject_code }})</strong></div>
+        <div><span class="muted small-text">Assignment</span><strong>{{ receipt.assignment_title }}</strong></div>
+        <div><span class="muted small-text">Version &amp; Status</span><strong>v{{ receipt.version_number }} &middot; {{ receipt.evaluation_status }}{% if receipt.is_late %} (Submitted Late){% else %} (On Time){% endif %}</strong></div>
+        <div><span class="muted small-text">Submitted Timestamp (IST)</span><strong class="tabular-num">{{ format_ist_display(receipt.submitted_at) }}</strong></div>
+        <div><span class="muted small-text">Uploaded Document</span><strong>{{ receipt.original_filename }} ({{ receipt.file_type }}, {{ format_file_size(receipt.file_size) }})</strong></div>
+        <div><span class="muted small-text">Deadline (IST)</span><strong class="tabular-num">{{ receipt.deadline_date }} {{ receipt.deadline_time }} IST</strong></div>
+    </div>
+
+    <div class="receipt-hash-box">
+        <span class="muted small-text">SHA-256 Document Integrity Checksum</span>
+        <code class="hash-code">{{ receipt.sha256_hash or 'Unavailable' }}</code>
+    </div>
+
+    {% if receipt.evaluation_status == 'Evaluated' or receipt.feedback %}
+    <div class="instruction-box">
+        <strong>Mentor Evaluation:</strong>
+        {% if receipt.marks is not none %}<span class="tabular-num">{{ receipt.marks }} / {{ receipt.max_marks }}</span>{% endif %}
+        {% if receipt.feedback %}<div>{{ receipt.feedback }}</div>{% endif %}
+    </div>
+    {% endif %}
+</section>
+{% endblock %}

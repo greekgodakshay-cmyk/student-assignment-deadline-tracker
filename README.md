@@ -1,6 +1,6 @@
-# Student Assignment & Deadline Tracker — V2.0
+# Student Assignment & Deadline Tracker — V2.1 Enterprise
 
-**Institutional Academic Management Upgrade** (100% Local & Offline-Ready)
+**Enterprise Institutional Academic Management Platform** (100% Local & Offline-Ready)
 
 Built with **Python 3.11**, **Flask 3.1**, **SQLite (WAL Mode)**, **Waitress WSGI**, **Argon2id (`argon2-cffi`)**, **Jinja2**, **HTML5/CSS3**, and vanilla **JavaScript**.
 
@@ -16,10 +16,14 @@ Built with **Python 3.11**, **Flask 3.1**, **SQLite (WAL Mode)**, **Waitress WSG
   - Teacher-created assignments (Draft/Publish, optional reference material, deadline extension in **IST**, duplicate, archive, CSV export)
   - Submission review queue (download, marks, feedback, return for revision)
   - Targeted announcements, institutional analytics, audit log, mentor profile, and safe legacy record converter
+  - **System Health & Backup Console (`/admin/system`)**: live DB integrity check, WAL status, runtime request/latency/status metrics, security posture checklist, and one-click verified SQLite hot backups (`sqlite3.backup()`)
+  - **Bulk Student CSV Import/Export**, **Audit Log Pro** (search/filter/pagination/CSV export), **Submissions Queue Pro** (search/subject filter/CSV export/bulk evaluation), and **Assignment Grading & Timeliness Analytics** (mean/median/min/max/σ & distribution histogram)
+  - **Liveness/Readiness Probes**: `/healthz` and `/readyz` JSON endpoints + `X-Request-ID` correlation & `X-Response-Time-Ms` headers
 - **Student Experience (`/dashboard`, `/my-assignments`, `/my-subjects`)**:
   - Preserved V1.0 personal workspace + Academic Radar + Focus Timer + Calendar + PDF Report
-  - Official enrolled subjects & teacher assignments with IST countdowns
-  - Drag-and-drop versioned document uploads (**PDF, DOCX, TXT, PPTX, XLSX** up to 20 MB; magic-byte & OOXML container validation blocking executables and macros)
+  - Official enrolled subjects & teacher assignments with IST countdowns and offline **`.ics` calendar export**
+  - Drag-and-drop versioned document uploads (**PDF, DOCX, TXT, PPTX, XLSX** up to 20 MB; magic-byte, zip-bomb & OOXML container validation blocking executables and macros)
+  - Printable/verifiable **Official Submission Receipts** (`/submissions/<id>/receipt`) with SHA-256 document checksums
   - Marks, mentor feedback, announcements, direct messages, profile completion, and official academic analytics
 - **Discreet Student Personal Budget (`/budget`)**:
   - Subtle wallet icon in top bar (`Personal Budget`)
@@ -57,7 +61,7 @@ Starts the multi-threaded **Waitress WSGI** server (`serve.py`) at `http://127.0
 ---
 
 ## Documentation
-- [TEST_REPORT.md](TEST_REPORT.md) — Actual verification & test results (68/68 passing)
+- [TEST_REPORT.md](TEST_REPORT.md) — Actual verification & test results (74/74 passing)
 - [CHANGELOG.md](CHANGELOG.md) — Full V1.0 → V2.0 change log
 - [VIVA_GUIDE.md](VIVA_GUIDE.md) — Examiner-ready architecture & viva Q&A
 - [docs/DATABASE_MIGRATION.md](docs/DATABASE_MIGRATION.md) — Safe migration details & backup location

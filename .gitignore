@@ -9,6 +9,7 @@ instance/*.sqlite
 instance/uploads/
 instance/submissions/
 instance/materials/
+instance/backups/
 *.pyc
 .vscode/
 !instance/.gitkeep

@@ -14,6 +14,7 @@ import zipfile
 from collections import deque
 from pathlib import Path
 from typing import Any, Optional, Tuple
+from urllib.parse import urlparse
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -296,10 +297,10 @@ def validate_document_upload(
     """
     if not filename or "." not in filename:
         return False, "", "Please select a file with a valid extension."
-    base_name = Path(filename).name
-    if ".." in filename or "/" in filename and base_name != filename.split("/")[-1]:
-        # Path traversal characters are stripped later too, but reject suspicious names
-        pass
+    # Normalize Windows & POSIX separators so traversal attempts are stripped everywhere
+    base_name = filename.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if not base_name or "." not in base_name or base_name in {".", ".."}:
+        return False, "", "Please select a file with a valid filename and extension."
 
     ext = base_name.rsplit(".", 1)[1].lower()
     if ext in DISALLOWED_EXTENSIONS:
@@ -344,20 +345,35 @@ def validate_document_upload(
     if ext in _OOXML_MARKERS:
         if not file_bytes[:4] == b"PK\x03\x04":
             return False, ext, f"Invalid .{ext.upper()} container. Please upload a genuine Office document."
+        max_uncompressed = 100 * 1024 * 1024  # 100 MB decompression cap
+        max_ratio = 200.0
         try:
             with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
                 names = zf.namelist()
                 if len(names) > 2000:
                     return False, ext, "Archive contains too many internal entries."
-                total_uncompressed = 0
+                total_header_uncompressed = 0
+                total_actual_uncompressed = 0
                 lower_names = set()
                 for info in zf.infolist():
-                    if info.filename.startswith("/") or ".." in info.filename.split("/"):
+                    norm_entry = info.filename.replace("\\", "/")
+                    if norm_entry.startswith("/") or ".." in norm_entry.split("/"):
                         return False, ext, "Unsafe archive path detected inside document."
-                    total_uncompressed += info.file_size
-                    if total_uncompressed > 100 * 1024 * 1024:  # 100 MB decompression cap
+                    total_header_uncompressed += info.file_size
+                    if total_header_uncompressed > max_uncompressed:
                         return False, ext, "Document expands beyond safe limits (possible zip bomb)."
-                    ln = info.filename.lower()
+                    if info.compress_size > 0 and (info.file_size / info.compress_size) > max_ratio and info.file_size > 1024 * 1024:
+                        return False, ext, "Document compression ratio exceeds safe limits (possible zip bomb)."
+                    # Stream-measure actual decompressed bytes to defeat spoofed zip headers
+                    with zf.open(info, "r") as member:
+                        while True:
+                            chunk = member.read(65536)
+                            if not chunk:
+                                break
+                            total_actual_uncompressed += len(chunk)
+                            if total_actual_uncompressed > max_uncompressed:
+                                return False, ext, "Document expands beyond safe limits (possible zip bomb)."
+                    ln = norm_entry.lower()
                     lower_names.add(ln)
                     if any(marker in ln for marker in _MACRO_MARKERS):
                         return False, ext, "Macro-enabled or ActiveX Office documents are not permitted."
@@ -365,7 +381,7 @@ def validate_document_upload(
                 required = _OOXML_MARKERS[ext]
                 if not all(req.lower() in lower_names for req in required):
                     return False, ext, f"File does not appear to be a valid .{ext.upper()} document."
-        except zipfile.BadZipFile:
+        except (zipfile.BadZipFile, RuntimeError):
             return False, ext, f"Corrupted .{ext.upper()} document."
         return True, ext, ""
 
@@ -378,7 +394,7 @@ def compute_sha256(data: bytes) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 5. CSV Formula Injection Protection
+# 5. CSV Formula Injection, LIKE Escaping, Redirect & Filename Safety
 # ---------------------------------------------------------------------------
 
 def csv_safe_cell(value: Any) -> str:
@@ -387,6 +403,40 @@ def csv_safe_cell(value: Any) -> str:
     if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
         return "'" + text
     return text
+
+
+def escape_like(value: str) -> str:
+    """Escape SQL LIKE wildcard characters so %, _ and \\ match literally."""
+    return (value or "").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def sanitize_download_filename(filename: Optional[str], fallback: str = "download") -> str:
+    """Strip CR/LF, quotes, control chars, and path separators for Content-Disposition safety."""
+    raw = (filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    cleaned = re.sub(r'[\x00-\x1f\x7f"<>:|?*]+', "_", raw).strip(" .")
+    return (cleaned[:160] or fallback)
+
+
+def validate_internal_redirect(candidate: Optional[str], required_prefix: str = "/") -> Optional[str]:
+    """Return candidate only if it is a safe relative internal path with the required prefix."""
+    if not candidate:
+        return None
+    text = candidate.strip()
+    if "\\" in text or "\r" in text or "\n" in text:
+        return None
+    parsed = urlparse(text)
+    if parsed.scheme or parsed.netloc:
+        return None
+    if not text.startswith(required_prefix) or text.startswith("//"):
+        return None
+    return text
+
+
+def ics_escape(value: Optional[str]) -> str:
+    """Escape text values according to RFC 5545 iCalendar rules."""
+    text = "" if value is None else str(value)
+    text = text.replace("\\", "\\\\").replace("\r\n", "\\n").replace("\r", "\\n").replace("\n", "\\n")
+    return text.replace(";", "\\;").replace(",", "\\,")
 
 
 # ---------------------------------------------------------------------------

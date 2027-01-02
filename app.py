@@ -3,6 +3,7 @@ import mimetypes
 import re
 import secrets
 import sqlite3
+import threading
 import time
 import uuid
 from datetime import date, datetime, timedelta
@@ -106,6 +107,26 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
 
     database.init_app(app)
 
+    # Lightweight thread-safe runtime metrics (in-process, zero external deps)
+    _metrics_lock = threading.Lock()
+    _started_at_monotonic = time.monotonic()
+    _started_at_iso = now_ist_iso()
+    _metrics: dict[str, Any] = {
+        "total_requests": 0,
+        "status_2xx": 0,
+        "status_3xx": 0,
+        "status_4xx": 0,
+        "status_5xx": 0,
+        "total_duration_ms": 0.0,
+        "slow_requests": 0,
+    }
+    app.extensions["sat_metrics"] = {
+        "lock": _metrics_lock,
+        "data": _metrics,
+        "started_at_monotonic": _started_at_monotonic,
+        "started_at_iso": _started_at_iso,
+    }
+
     # Register V2.0 modular blueprints
     app.register_blueprint(admin_bp)
     app.register_blueprint(student_v2_bp)
@@ -165,7 +186,29 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
 
     @app.after_request
     def set_security_headers(response: Response) -> Response:
-        is_sensitive = request.endpoint not in {"static"} and (
+        req_id = getattr(g, "request_id", None)
+        if req_id:
+            response.headers["X-Request-ID"] = req_id
+        started = getattr(g, "request_started_at", None)
+        if started is not None and request.endpoint != "static":
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            response.headers["X-Response-Time-Ms"] = f"{elapsed_ms:.1f}"
+            with _metrics_lock:
+                _metrics["total_requests"] += 1
+                _metrics["total_duration_ms"] += elapsed_ms
+                if elapsed_ms >= 500.0:
+                    _metrics["slow_requests"] += 1
+                code = int(response.status_code)
+                if 200 <= code < 300:
+                    _metrics["status_2xx"] += 1
+                elif 300 <= code < 400:
+                    _metrics["status_3xx"] += 1
+                elif 400 <= code < 500:
+                    _metrics["status_4xx"] += 1
+                elif code >= 500:
+                    _metrics["status_5xx"] += 1
+
+        is_sensitive = request.endpoint not in {"static", "healthz", "readyz"} and (
             getattr(g, "user", None) is not None
             or request.endpoint in {"login", "register"}
         )
@@ -173,6 +216,18 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
 
     @app.before_request
     def load_user_and_verify_csrf() -> Any:
+        raw_rid = (request.headers.get("X-Request-ID") or "").strip()
+        if raw_rid and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", raw_rid):
+            g.request_id = raw_rid
+        else:
+            g.request_id = uuid.uuid4().hex[:16]
+        g.request_started_at = time.perf_counter()
+
+        # Skip rate limiting & session work on fast liveness/readiness probes
+        if request.endpoint in {"healthz", "readyz"}:
+            g.user = None
+            return None
+
         # Global traffic flood guard (skip static files and pytest runs)
         if (
             app.config.get("RATE_LIMIT_ENABLED", True)
@@ -216,11 +271,13 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                     """,
                     (user_id,),
                 ).fetchone()
-                sess_ver = int(session.get("session_version") or 0)
+                sess_ver_raw = session.get("session_version")
+                sess_ver = int(sess_ver_raw) if isinstance(sess_ver_raw, int) or (isinstance(sess_ver_raw, str) and sess_ver_raw.isdigit()) else 0
                 if (
                     user is None
                     or int(user["is_active"]) != 1
-                    or (sess_ver and sess_ver != int(user["session_version"]))
+                    or sess_ver <= 0
+                    or sess_ver != int(user["session_version"])
                 ):
                     session.clear()
                 else:
@@ -549,6 +606,58 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
             "start_date": parsed_start.isoformat(),
             "end_date": parsed_end.isoformat() if parsed_end else None,
         }
+
+    # ------------------------------------------------------------------
+    # Enterprise Liveness & Readiness Probes (zero PII exposed)
+    # ------------------------------------------------------------------
+    @app.route("/healthz")
+    def healthz() -> Any:
+        return (
+            jsonify(
+                {
+                    "status": "ok",
+                    "version": app.config.get("APP_VERSION", "2.1.0"),
+                    "uptime_seconds": round(time.monotonic() - _started_at_monotonic, 1),
+                }
+            ),
+            200,
+        )
+
+    @app.route("/readyz")
+    def readyz() -> Any:
+        checks: dict[str, Any] = {}
+        ok = True
+        try:
+            db = database.get_db()
+            db.execute("SELECT 1").fetchone()
+            jm = str(db.execute("PRAGMA journal_mode").fetchone()[0]).upper()
+            checks["database"] = {"ok": True, "journal_mode": jm}
+        except Exception:
+            checks["database"] = {"ok": False}
+            ok = False
+
+        for key in ("UPLOAD_FOLDER", "SUBMISSIONS_FOLDER", "MATERIALS_FOLDER", "BACKUP_FOLDER"):
+            folder = Path(app.config[key])
+            writable = False
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                writable = folder.is_dir()
+            except OSError:
+                writable = False
+            checks[key.lower()] = {"ok": writable}
+            if not writable:
+                ok = False
+
+        return (
+            jsonify(
+                {
+                    "status": "ready" if ok else "degraded",
+                    "version": app.config.get("APP_VERSION", "2.1.0"),
+                    "checks": checks,
+                }
+            ),
+            200 if ok else 503,
+        )
 
     # ------------------------------------------------------------------
     # Authentication routes

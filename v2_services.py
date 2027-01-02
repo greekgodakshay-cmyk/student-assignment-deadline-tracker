@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import calendar
 import sqlite3
-from datetime import date, timedelta
+import statistics
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Optional, Tuple
 
-from time_utils import is_past_deadline, now_ist, now_ist_iso, today_ist
+from security import ics_escape
+from time_utils import is_past_deadline, now_ist, now_ist_iso, parse_deadline_ist, today_ist
 
 EXPENSE_CATEGORIES = (
     "Food",
@@ -367,6 +369,220 @@ def get_student_official_summary(db: sqlite3.Connection, student_id: int) -> dic
     }
 
 
+def _empty_student_summary() -> dict[str, Any]:
+    return {
+        "total_assigned": 0,
+        "submitted": 0,
+        "evaluated": 0,
+        "pending": 0,
+        "in_progress": 0,
+        "overdue": 0,
+        "returned_revision": 0,
+        "on_time": 0,
+        "late": 0,
+        "on_time_pct": 0.0,
+        "late_pct": 0.0,
+        "completion_pct": 0.0,
+        "avg_marks_pct": None,
+        "marks_obtained": 0.0,
+        "marks_possible": 0.0,
+        "enrolled_subjects": 0,
+    }
+
+
+def get_all_student_official_summaries(
+    db: sqlite3.Connection,
+    recipient_rows: Optional[list[sqlite3.Row]] = None,
+    latest_map: Optional[dict[tuple[int, int], sqlite3.Row]] = None,
+    ref_now: Optional[datetime] = None,
+) -> dict[int, dict[str, Any]]:
+    """Batch-compute official academic summaries for ALL students in O(1) SQL queries.
+
+    Eliminates N+1 queries on Mentor Dashboard and Student Directory at scale.
+    """
+    ref = ref_now or now_ist()
+    if recipient_rows is None:
+        recipient_rows = db.execute(
+            """
+            SELECT ar.assignment_id, ar.student_id, ar.progress_status,
+                   oa.deadline_date, oa.deadline_time, oa.max_marks, oa.subject_id
+            FROM assignment_recipients ar
+            JOIN official_assignments oa ON oa.id = ar.assignment_id
+            JOIN users u ON u.id = ar.student_id AND u.role = 'STUDENT'
+            WHERE oa.status = 'Published'
+            """
+        ).fetchall()
+    if latest_map is None:
+        latest_map = get_latest_submission_map(db)
+
+    subj_counts = {
+        int(r["student_id"]): int(r["cnt"])
+        for r in db.execute(
+            "SELECT student_id, COUNT(*) AS cnt FROM subject_enrollments WHERE status = 'Active' GROUP BY student_id"
+        ).fetchall()
+    }
+
+    buckets: dict[int, dict[str, Any]] = {}
+    for sid, cnt in subj_counts.items():
+        s = _empty_student_summary()
+        s["enrolled_subjects"] = cnt
+        buckets[sid] = s
+
+    for row in recipient_rows:
+        sid = int(row["student_id"])
+        aid = int(row["assignment_id"])
+        b = buckets.get(sid)
+        if b is None:
+            b = _empty_student_summary()
+            b["enrolled_subjects"] = subj_counts.get(sid, 0)
+            buckets[sid] = b
+
+        b["total_assigned"] += 1
+        sub = latest_map.get((aid, sid))
+        past_dl = is_past_deadline(row["deadline_date"], row["deadline_time"], reference=ref)
+
+        if sub is not None:
+            if sub["evaluation_status"] == "Returned for Revision":
+                b["returned_revision"] += 1
+                if past_dl:
+                    b["overdue"] += 1
+            else:
+                b["submitted"] += 1
+                if sub["is_late"]:
+                    b["late"] += 1
+                else:
+                    b["on_time"] += 1
+                if sub["evaluation_status"] == "Evaluated" and sub["marks"] is not None:
+                    b["evaluated"] += 1
+                    b["marks_obtained"] += float(sub["marks"])
+                    b["marks_possible"] += float(row["max_marks"])
+        else:
+            if row["progress_status"] == "In Progress":
+                b["in_progress"] += 1
+            else:
+                b["pending"] += 1
+            if past_dl:
+                b["overdue"] += 1
+
+    for b in buckets.values():
+        total = b["total_assigned"]
+        submitted = b["submitted"]
+        possible = b["marks_possible"]
+        b["completion_pct"] = round((submitted * 100.0) / total, 1) if total > 0 else 0.0
+        b["on_time_pct"] = round((b["on_time"] * 100.0) / submitted, 1) if submitted > 0 else 0.0
+        b["late_pct"] = round((b["late"] * 100.0) / submitted, 1) if submitted > 0 else 0.0
+        b["avg_marks_pct"] = round((b["marks_obtained"] * 100.0) / possible, 1) if possible > 0 else None
+        b["marks_obtained"] = round(b["marks_obtained"], 2)
+        b["marks_possible"] = round(b["marks_possible"], 2)
+
+    return buckets
+
+
+def compute_assignment_score_stats(recipients: list[dict[str, Any]], max_marks: float) -> dict[str, Any]:
+    """Compute enterprise grading & timeliness analytics for a single official assignment."""
+    total = len(recipients)
+    submitted = 0
+    on_time = 0
+    late = 0
+    overdue = 0
+    evaluated_scores: list[float] = []
+    buckets = [
+        {"label": "0-39%", "count": 0},
+        {"label": "40-59%", "count": 0},
+        {"label": "60-74%", "count": 0},
+        {"label": "75-89%", "count": 0},
+        {"label": "90-100%", "count": 0},
+    ]
+
+    safe_max = float(max_marks) if max_marks and float(max_marks) > 0 else 100.0
+    for r in recipients:
+        sub = r.get("submission")
+        if r.get("is_overdue"):
+            overdue += 1
+        if sub is not None and sub["evaluation_status"] != "Returned for Revision":
+            submitted += 1
+            if sub["is_late"]:
+                late += 1
+            else:
+                on_time += 1
+            if sub["evaluation_status"] == "Evaluated" and sub["marks"] is not None:
+                score = float(sub["marks"])
+                evaluated_scores.append(score)
+                pct = max(0.0, min(100.0, (score * 100.0) / safe_max))
+                if pct < 40:
+                    buckets[0]["count"] += 1
+                elif pct < 60:
+                    buckets[1]["count"] += 1
+                elif pct < 75:
+                    buckets[2]["count"] += 1
+                elif pct < 90:
+                    buckets[3]["count"] += 1
+                else:
+                    buckets[4]["count"] += 1
+
+    mean_score = round(statistics.mean(evaluated_scores), 2) if evaluated_scores else None
+    median_score = round(statistics.median(evaluated_scores), 2) if evaluated_scores else None
+    min_score = round(min(evaluated_scores), 2) if evaluated_scores else None
+    max_score = round(max(evaluated_scores), 2) if evaluated_scores else None
+    std_dev = round(statistics.pstdev(evaluated_scores), 2) if len(evaluated_scores) > 1 else (0.0 if evaluated_scores else None)
+    max_bucket = max((b["count"] for b in buckets), default=1) or 1
+
+    return {
+        "total_recipients": total,
+        "submitted": submitted,
+        "pending": max(0, total - submitted),
+        "submission_rate_pct": round((submitted * 100.0) / total, 1) if total > 0 else 0.0,
+        "on_time": on_time,
+        "late": late,
+        "overdue": overdue,
+        "evaluated_count": len(evaluated_scores),
+        "mean_score": mean_score,
+        "median_score": median_score,
+        "min_score": min_score,
+        "max_score": max_score,
+        "std_dev": std_dev,
+        "distribution": buckets,
+        "max_bucket": max_bucket,
+    }
+
+
+def build_ics_calendar(events: list[dict[str, Any]], calendar_name: str = "Assignment Tracker Deadlines") -> str:
+    """Generate an RFC 5545 compliant iCalendar (.ics) file strictly offline."""
+    now_utc = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//Student Assignment Tracker//Enterprise V2.1//EN",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        f"X-WR-CALNAME:{ics_escape(calendar_name)}",
+        "X-WR-TIMEZONE:Asia/Kolkata",
+    ]
+    for ev in events:
+        dl = parse_deadline_ist(ev["deadline_date"], ev.get("deadline_time") or "23:59")
+        if dl is None:
+            continue
+        start_utc = (dl - timedelta(hours=1)).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        end_utc = dl.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        uid_val = f"sat-{ev['uid']}@local.academic"
+        lines.extend(
+            [
+                "BEGIN:VEVENT",
+                f"UID:{uid_val}",
+                f"DTSTAMP:{now_utc}",
+                f"DTSTART:{start_utc}",
+                f"DTEND:{end_utc}",
+                f"SUMMARY:{ics_escape(ev['title'])}",
+                f"DESCRIPTION:{ics_escape(ev.get('description') or '')}",
+                f"CATEGORIES:{ics_escape(ev.get('category') or 'Academic')}",
+                "STATUS:CONFIRMED",
+                "END:VEVENT",
+            ]
+        )
+    lines.append("END:VCALENDAR")
+    return "\r\n".join(lines) + "\r\n"
+
+
 def build_mentor_dashboard_data(db: sqlite3.Connection) -> dict[str, Any]:
     """Compute institutional summary cards and analytics for Mentor Dashboard.
 
@@ -514,13 +730,16 @@ def build_mentor_dashboard_data(db: sqlite3.Connection) -> dict[str, Any]:
             }
         )
 
-    # Students requiring attention (overdue work or completion < 50% with assigned work)
+    # Students requiring attention — computed via O(1) batch aggregation (no N+1!)
+    summary_map = get_all_student_official_summaries(
+        db, recipient_rows=recipient_rows, latest_map=latest_map, ref_now=ref_now
+    )
     students_rows = db.execute(
         "SELECT id, name, usn, email, department, semester, section FROM users WHERE role = 'STUDENT' AND is_active = 1 ORDER BY LOWER(name) ASC"
     ).fetchall()
     attention_students = []
     for st in students_rows:
-        sm = get_student_official_summary(db, int(st["id"]))
+        sm = summary_map.get(int(st["id"]), _empty_student_summary())
         if sm["overdue"] > 0 or (sm["total_assigned"] > 0 and sm["completion_pct"] < 50):
             attention_students.append({**dict(st), **sm})
     attention_students.sort(key=lambda x: (-x["overdue"], x["completion_pct"], x["name"].lower()))

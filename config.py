@@ -60,6 +60,14 @@ def _resolve_materials_folder() -> str:
     return str(path)
 
 
+def _resolve_backup_folder() -> str:
+    raw_path = _clean_env("BACKUP_FOLDER", "instance/backups")
+    path = Path(raw_path)
+    if not path.is_absolute():
+        path = BASE_DIR / path
+    return str(path)
+
+
 ALLOWED_ATTACHMENT_EXTENSIONS = frozenset(
     {
         "pdf",
@@ -93,12 +101,15 @@ class Config:
 
     # Single place to rename "Sign In" everywhere in the UI (restart server after editing)
     AUTH_LABEL = "Sign In"
+    APP_VERSION = "2.1.0"
 
     SECRET_KEY = _resolve_secret_key()
     DATABASE_PATH = _resolve_database_path()
     UPLOAD_FOLDER = _resolve_upload_folder()
     SUBMISSIONS_FOLDER = _resolve_submissions_folder()
     MATERIALS_FOLDER = _resolve_materials_folder()
+    BACKUP_FOLDER = _resolve_backup_folder()
+    MAX_BACKUPS_RETAINED = int(_clean_env("MAX_BACKUPS_RETAINED", "20"))
 
     # Configurable max upload size (default 20 MB per file for official submissions)
     MAX_CONTENT_LENGTH = int(_clean_env("MAX_UPLOAD_MB", "20")) * 1024 * 1024

@@ -2,6 +2,34 @@
 
 All notable changes to this project are documented here.
 
+## [2.1.0] — Enterprise Operations, Security Hardening & Batch Analytics Upgrade
+
+### Added
+- **Observability & Operations Console (`/healthz`, `/readyz`, `/admin/system`)**:
+  - Zero-PII JSON liveness (`/healthz`) and readiness (`/readyz` checking DB connectivity, WAL mode, and storage folder writability) probes.
+  - Correlation ID (`X-Request-ID`) with strict input sanitization, response timing header (`X-Response-Time-Ms`), and thread-safe in-process runtime metrics (2xx/3xx/4xx/5xx, average latency, slow requests >= 500ms, uptime).
+  - Enterprise System Health & Backup Console (`/admin/system`) displaying security posture checks, runtime telemetry, schema migrations, and WAL-safe backup management.
+- **WAL-Safe SQLite Hot Backups (`database.py`)**:
+  - `create_hot_backup()` using `sqlite3.Connection.backup()` with immediate `PRAGMA integrity_check`, SHA-256 checksum, deterministic retention pruning, and allowlisted path-jailed download endpoint (`/admin/system/backups/<filename>/download`).
+- **Enterprise Admin Data Workflows (`blueprints/admin.py`)**:
+  - **Bulk Student CSV Import & Directory Export** (`/admin/students/import-csv`, `/admin/students/export-csv`) with offline email policy enforcement, duplicate USN/email detection, Argon2id temp passwords displayed strictly once, formula-safe CSV export, and audit logging.
+  - **Audit Log Pro** (`/admin/audit`): Search (LIKE-escaped), actor role filter, action filter, pagination, and formula-safe CSV export (`/admin/audit/export-csv`) that records the export event.
+  - **Submissions Queue Pro** (`/admin/submissions`): Search/subject filtering, formula-safe CSV export (`/admin/submissions/export-csv`), SHA-256 preview, and **bulk evaluation** (`/admin/submissions/bulk-evaluate` for `Under Review` / `Returned for Revision`).
+  - **Assignment Grading & Timeliness Analytics**: Mean, median, min, max, population std dev, score distribution histogram, and on-time/late/overdue breakdown on `/admin/assignments/<id>`.
+- **Student iCalendar & Verification Receipts (`blueprints/student_v2.py`)**:
+  - RFC 5545 offline `.ics` exports (`/my-assignments/calendar.ics` and `/my-assignments/<id>/calendar.ics`).
+  - Printable/verifiable official submission receipt (`/submissions/<id>/receipt`) with receipt ID, IST timestamp, lateness badge, and full SHA-256 document checksum (strictly owner-scoped).
+- **Enterprise Test Suite (`tests/test_enterprise.py`)**: Covers health/readiness probes, request IDs, session_version revocation, zip-bomb defense, backup/retention/RBAC, batch summary parity, CSV import/export safety, bulk evaluation, score stats, `.ics`, and receipts.
+
+### Changed & Hardened
+- **Eliminated N+1 queries**: Added `get_all_student_official_summaries()` batch aggregator used by Mentor Dashboard and Student Directory.
+- **Atomic submission versioning**: Retries on concurrent `version_number` collisions and cleans up orphaned files if DB commit fails.
+- **Tightened `validate_document_upload()`**: Cross-platform backslash normalization, zip compression-ratio guard, and streamed actual decompressed byte-limit enforcement (100 MB cap).
+- **Unconditional `session_version` enforcement**: Missing or zero `session_version` in session cookies now immediately invalidates the session.
+- **Hardened helpers**: Shared `escape_like()`, `sanitize_download_filename()`, `validate_internal_redirect()`, and `ics_escape()` applied across routes.
+- **Data hygiene & audit completeness**: IST timestamps in `toggle_student_status`, orphaned material cleanup after assignment edit, existence checks on announcement pin/archive and legacy assignment conversion, and audit logging on CSV PII exports.
+- **Test isolation**: `tests/conftest.py` now isolates `SUBMISSIONS_FOLDER`, `MATERIALS_FOLDER`, and `BACKUP_FOLDER` inside `tmp_path`.
+
 ## [2.0.0] — Institutional Academic Management Upgrade
 
 ### Added

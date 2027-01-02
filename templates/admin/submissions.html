@@ -8,10 +8,14 @@
         <h1>Submissions &amp; Evaluation Queue</h1>
         <p class="muted">Download student documents, award marks, return for revision, and publish feedback.</p>
     </div>
+    <div class="page-actions">
+        <a href="{{ url_for('admin.export_submissions_csv') }}" class="btn btn-outline btn-sm">Export CSV</a>
+    </div>
 </div>
 
 <section class="card section-card">
     <form method="get" action="{{ url_for('admin.submissions') }}" class="filter-bar">
+        <input type="search" name="q" value="{{ filters.q }}" placeholder="Search student, USN, assignment, or file..." class="search-grow">
         <select name="status">
             <option value="All" {% if filters.status == 'All' %}selected{% endif %}>All Statuses</option>
             <option value="awaiting" {% if filters.status == 'awaiting' %}selected{% endif %}>Awaiting Evaluation</option>
@@ -20,23 +24,39 @@
             <option value="Evaluated" {% if filters.status == 'Evaluated' %}selected{% endif %}>Evaluated</option>
             <option value="Returned for Revision" {% if filters.status == 'Returned for Revision' %}selected{% endif %}>Returned for Revision</option>
         </select>
+        <select name="subject_id">
+            <option value="">All Subjects</option>
+            {% for s in subjects %}<option value="{{ s.id }}" {% if filters.subject_id == s.id|string %}selected{% endif %}>{{ s.code }} &mdash; {{ s.name }}</option>{% endfor %}
+        </select>
         <select name="assignment_id">
             <option value="">All Assignments</option>
             {% for a in assignments %}<option value="{{ a.id }}" {% if filters.assignment_id == a.id|string %}selected{% endif %}>{{ a.title }}</option>{% endfor %}
         </select>
         <label class="check-row"><input type="checkbox" name="late" value="1" {% if filters.late == '1' %}checked{% endif %}> Late only</label>
         <button type="submit" class="btn btn-primary btn-sm">Apply</button>
+        <a href="{{ url_for('admin.submissions') }}" class="btn btn-outline btn-sm">Reset</a>
     </form>
 </section>
 
 <section class="card section-card">
     {% if submissions %}
+        <form id="bulk-eval-form" method="post" action="{{ url_for('admin.bulk_evaluate_submissions') }}" class="bulk-toolbar">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <span class="muted small-text">Bulk action for checked rows:</span>
+            <select name="bulk_status" required>
+                <option value="Under Review">Mark Under Review</option>
+                <option value="Returned for Revision">Return for Revision</option>
+            </select>
+            <input type="text" name="bulk_feedback" placeholder="Optional feedback note..." class="search-grow">
+            <button type="submit" class="btn btn-outline btn-sm">Apply to Selected</button>
+        </form>
         <div class="table-wrap">
             <table>
-                <thead><tr><th>Student</th><th>Assignment</th><th>File</th><th>Submitted (IST)</th><th>Evaluate</th></tr></thead>
+                <thead><tr><th>Sel</th><th>Student</th><th>Assignment</th><th>File</th><th>Submitted (IST)</th><th>Evaluate</th></tr></thead>
                 <tbody>
                     {% for sub in submissions %}
                     <tr>
+                        <td><input type="checkbox" name="submission_ids" value="{{ sub.id }}" form="bulk-eval-form" aria-label="Select submission {{ sub.id }}"></td>
                         <td>
                             <a href="{{ url_for('admin.student_detail', student_id=sub.student_id) }}" class="table-title-link">{{ sub.student_name }}</a>
                             <div class="muted small-text">{{ sub.student_usn or sub.student_email }}</div>
@@ -47,6 +67,7 @@
                         </td>
                         <td>
                             <a href="{{ url_for('admin.download_submission', submission_id=sub.id) }}" class="btn btn-outline btn-sm">v{{ sub.version_number }} {{ sub.file_type }} ({{ format_file_size(sub.file_size) }})</a>
+                            {% if sub.sha256_hash %}<div class="muted small-text"><code>sha256:{{ sub.sha256_hash[:10] }}&hellip;</code></div>{% endif %}
                             {% if sub.student_remarks %}<div class="muted small-text">Note: {{ sub.student_remarks }}</div>{% endif %}
                         </td>
                         <td class="small-text tabular-num">

@@ -15,6 +15,7 @@ from typing import Any
 
 from flask import (
     Blueprint,
+    Response,
     abort,
     current_app,
     flash,
@@ -32,7 +33,9 @@ from authz import login_required, student_required
 from security import (
     check_password_strength,
     compute_sha256,
+    escape_like,
     hash_password,
+    sanitize_download_filename,
     validate_document_upload,
     validate_registration_email,
     verify_password,
@@ -40,6 +43,7 @@ from security import (
 from services import format_file_size, safe_original_filename
 from time_utils import format_ist_display, is_past_deadline, now_ist, now_ist_iso, time_remaining_label
 from v2_services import (
+    build_ics_calendar,
     build_student_official_analytics,
     create_notification,
     get_latest_submission_map,
@@ -274,7 +278,88 @@ def download_material(assignment_id: int) -> Any:
     path = _safe_folder_path("MATERIALS_FOLDER", row["attachment_stored_name"])
     if not path.is_file():
         abort(404)
-    return send_file(path, as_attachment=True, download_name=row["attachment_original_name"] or "material", mimetype=row["attachment_content_type"] or "application/octet-stream")
+    return send_file(
+        path,
+        as_attachment=True,
+        download_name=sanitize_download_filename(row["attachment_original_name"], "material"),
+        mimetype=row["attachment_content_type"] or "application/octet-stream",
+    )
+
+
+@student_v2_bp.route("/my-assignments/calendar.ics")
+@student_required
+def export_calendar_ics() -> Any:
+    """Export all published official assignment deadlines as an RFC 5545 .ics calendar."""
+    db = database.get_db()
+    uid = int(g.user["id"])
+    rows = db.execute(
+        """
+        SELECT oa.id, oa.title, oa.description, oa.deadline_date, oa.deadline_time,
+               s.name AS subject_name, s.code AS subject_code
+        FROM assignment_recipients ar
+        JOIN official_assignments oa ON oa.id = ar.assignment_id
+        JOIN academic_subjects s ON s.id = oa.subject_id
+        WHERE ar.student_id = ? AND oa.status = 'Published'
+        ORDER BY oa.deadline_date ASC, oa.deadline_time ASC
+        """,
+        (uid,),
+    ).fetchall()
+    events = [
+        {
+            "uid": f"official-{r['id']}-u{uid}",
+            "title": f"[{r['subject_code']}] {r['title']}",
+            "description": f"Subject: {r['subject_name']} ({r['subject_code']})\n{r['description'] or ''}".strip(),
+            "deadline_date": r["deadline_date"],
+            "deadline_time": r["deadline_time"],
+            "category": r["subject_name"],
+        }
+        for r in rows
+    ]
+    payload = build_ics_calendar(events, calendar_name="Official Assignment Deadlines")
+    return Response(
+        payload,
+        mimetype="text/calendar; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="official_deadlines.ics"'},
+    )
+
+
+@student_v2_bp.route("/my-assignments/<int:assignment_id>/calendar.ics")
+@student_required
+def export_single_assignment_ics(assignment_id: int) -> Any:
+    """Export a single published official assignment deadline as an .ics file."""
+    db = database.get_db()
+    uid = int(g.user["id"])
+    row = db.execute(
+        """
+        SELECT oa.id, oa.title, oa.description, oa.deadline_date, oa.deadline_time,
+               s.name AS subject_name, s.code AS subject_code
+        FROM assignment_recipients ar
+        JOIN official_assignments oa ON oa.id = ar.assignment_id
+        JOIN academic_subjects s ON s.id = oa.subject_id
+        WHERE oa.id = ? AND ar.student_id = ? AND oa.status = 'Published'
+        """,
+        (assignment_id, uid),
+    ).fetchone()
+    if row is None:
+        abort(403)
+    payload = build_ics_calendar(
+        [
+            {
+                "uid": f"official-{row['id']}-u{uid}",
+                "title": f"[{row['subject_code']}] {row['title']}",
+                "description": f"Subject: {row['subject_name']} ({row['subject_code']})\n{row['description'] or ''}".strip(),
+                "deadline_date": row["deadline_date"],
+                "deadline_time": row["deadline_time"],
+                "category": row["subject_name"],
+            }
+        ],
+        calendar_name=f"{row['subject_code']} Deadline",
+    )
+    return Response(
+        payload,
+        mimetype="text/calendar; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="assignment_{assignment_id}.ics"'},
+    )
 
 
 @student_v2_bp.route("/my-assignments/<int:assignment_id>/submit", methods=["POST"])
@@ -330,58 +415,115 @@ def submit_document(assignment_id: int) -> Any:
     orig_name = safe_original_filename(file_obj.filename)
     stored_name = f"sub_{assignment_id}_{uid}_{uuid.uuid4().hex}.{ext}"
     target = _safe_folder_path("SUBMISSIONS_FOLDER", stored_name)
-    target.write_bytes(raw_bytes)
-
-    next_version = (int(existing_latest["version_number"]) + 1) if existing_latest else 1
     remarks = (request.form.get("student_remarks") or "").strip()[:1000]
     digest = compute_sha256(raw_bytes)
     ctype = mimetypes.guess_type(orig_name)[0] or "application/octet-stream"
 
-    cur = db.execute(
-        """
-        INSERT INTO submissions (
-            assignment_id, student_id, version_number, original_filename, stored_filename,
-            file_size, file_type, content_type, sha256_hash, student_remarks,
-            submitted_at, is_late, evaluation_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Submitted')
-        """,
-        (
-            assignment_id, uid, next_version, orig_name, stored_name,
-            len(raw_bytes), ext.upper(), ctype, digest, remarks or None,
-            submitted_at_iso, is_late,
-        ),
-    )
-    new_prog = "Resubmitted" if next_version > 1 else "Submitted"
-    db.execute(
-        "UPDATE assignment_recipients SET progress_status = ?, updated_at = ? WHERE assignment_id = ? AND student_id = ?",
-        (new_prog, submitted_at_iso, assignment_id, uid),
-    )
+    # Write file first, then atomically allocate version_number with retry on concurrent upload
+    target.write_bytes(raw_bytes)
+    sub_id: Optional[int] = None
+    next_version = 1
+    try:
+        for attempt in range(5):
+            try:
+                cur_max_row = db.execute(
+                    "SELECT COALESCE(MAX(version_number), 0) AS max_v FROM submissions WHERE assignment_id = ? AND student_id = ?",
+                    (assignment_id, uid),
+                ).fetchone()
+                next_version = int(cur_max_row["max_v"]) + 1
+                cur = db.execute(
+                    """
+                    INSERT INTO submissions (
+                        assignment_id, student_id, version_number, original_filename, stored_filename,
+                        file_size, file_type, content_type, sha256_hash, student_remarks,
+                        submitted_at, is_late, evaluation_status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Submitted')
+                    """,
+                    (
+                        assignment_id, uid, next_version, orig_name, stored_name,
+                        len(raw_bytes), ext.upper(), ctype, digest, remarks or None,
+                        submitted_at_iso, is_late,
+                    ),
+                )
+                sub_id = int(cur.lastrowid)
+                break
+            except sqlite3.IntegrityError:
+                db.rollback()
+                if attempt == 4:
+                    raise
+        if sub_id is None:
+            raise RuntimeError("Failed to record submission version.")
 
-    # Notify mentor (sole ADMIN)
-    admin_row = db.execute("SELECT id FROM users WHERE role = 'ADMIN' LIMIT 1").fetchone()
-    if admin_row is not None:
-        create_notification(
-            db,
-            int(admin_row["id"]),
-            "submission",
-            f"{'Resubmitted' if next_version > 1 else 'New Submission'}: {row['title']}",
-            f"{g.user['name']} uploaded v{next_version} ({orig_name})" + (" [LATE]" if is_late else ""),
-            dedupe_key=f"sub:{cur.lastrowid}:admin",
-            link_url=f"/admin/assignments/{assignment_id}",
+        new_prog = "Resubmitted" if next_version > 1 else "Submitted"
+        db.execute(
+            "UPDATE assignment_recipients SET progress_status = ?, updated_at = ? WHERE assignment_id = ? AND student_id = ?",
+            (new_prog, submitted_at_iso, assignment_id, uid),
         )
 
-    log_audit(
-        db, uid, "STUDENT", "assignment_submitted", "submission",
-        f"Student id={uid} submitted v{next_version} for assignment id={assignment_id} ({'LATE' if is_late else 'on time'}).",
-        int(cur.lastrowid), request.remote_addr,
-    )
-    db.commit()
+        # Notify mentor (sole ADMIN)
+        admin_row = db.execute("SELECT id FROM users WHERE role = 'ADMIN' LIMIT 1").fetchone()
+        if admin_row is not None:
+            create_notification(
+                db,
+                int(admin_row["id"]),
+                "submission",
+                f"{'Resubmitted' if next_version > 1 else 'New Submission'}: {row['title']}",
+                f"{g.user['name']} uploaded v{next_version} ({orig_name})" + (" [LATE]" if is_late else ""),
+                dedupe_key=f"sub:{sub_id}:admin",
+                link_url=f"/admin/assignments/{assignment_id}",
+            )
+
+        log_audit(
+            db, uid, "STUDENT", "assignment_submitted", "submission",
+            f"Student id={uid} submitted v{next_version} for assignment id={assignment_id} ({'LATE' if is_late else 'on time'}).",
+            sub_id, request.remote_addr,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        try:
+            if target.is_file():
+                target.unlink()
+        except OSError:
+            pass
+        raise
+
     flash(
         f"Submission v{next_version} received on {format_ist_display(submitted_at_iso)}"
         + (" (marked Submitted Late)." if is_late else "."),
         "success",
     )
     return redirect(url_for("student_v2.my_assignment_detail", assignment_id=assignment_id))
+
+
+@student_v2_bp.route("/submissions/<int:submission_id>/receipt")
+@student_required
+def submission_receipt(submission_id: int) -> Any:
+    """Official printable submission verification receipt (strictly owner-scoped)."""
+    db = database.get_db()
+    uid = int(g.user["id"])
+    row = db.execute(
+        """
+        SELECT sub.*, u.name AS student_name, u.usn AS student_usn, u.email AS student_email,
+               u.department AS student_department, u.semester AS student_semester, u.section AS student_section,
+               oa.title AS assignment_title, oa.max_marks, oa.deadline_date, oa.deadline_time,
+               s.name AS subject_name, s.code AS subject_code
+        FROM submissions sub
+        JOIN users u ON u.id = sub.student_id
+        JOIN official_assignments oa ON oa.id = sub.assignment_id
+        JOIN academic_subjects s ON s.id = oa.subject_id
+        WHERE sub.id = ? AND sub.student_id = ?
+        """,
+        (submission_id, uid),
+    ).fetchone()
+    if row is None:
+        abort(403)
+    return render_template(
+        "student/submission_receipt.html",
+        receipt=row,
+        format_file_size=format_file_size,
+        format_ist_display=format_ist_display,
+    )
 
 
 @student_v2_bp.route("/submissions/<int:submission_id>/download")
@@ -399,7 +541,12 @@ def download_own_submission(submission_id: int) -> Any:
     path = _safe_folder_path("SUBMISSIONS_FOLDER", sub["stored_filename"])
     if not path.is_file():
         abort(404)
-    return send_file(path, as_attachment=True, download_name=sub["original_filename"], mimetype=sub["content_type"] or "application/octet-stream")
+    return send_file(
+        path,
+        as_attachment=True,
+        download_name=sanitize_download_filename(sub["original_filename"], "submission"),
+        mimetype=sub["content_type"] or "application/octet-stream",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -547,7 +694,7 @@ def official_analytics() -> Any:
 def global_search() -> Any:
     db = database.get_db()
     q = (request.args.get("q") or "").strip()
-    like = f"%{q}%"
+    like = f"%{escape_like(q)}%"
     uid = int(g.user["id"])
     role = (g.user["role"] or "STUDENT").upper()
 
@@ -555,36 +702,36 @@ def global_search() -> Any:
     if q:
         if role == "ADMIN":
             results["students"] = db.execute(
-                "SELECT id, name, usn, email, department, semester, section FROM users WHERE role = 'STUDENT' AND (name LIKE ? OR COALESCE(usn,'') LIKE ? OR email LIKE ?) LIMIT 10",
+                "SELECT id, name, usn, email, department, semester, section FROM users WHERE role = 'STUDENT' AND (name LIKE ? ESCAPE '\\' OR COALESCE(usn,'') LIKE ? ESCAPE '\\' OR email LIKE ? ESCAPE '\\') LIMIT 10",
                 (like, like, like),
             ).fetchall()
             results["official_subjects"] = db.execute(
-                "SELECT id, name, code, status FROM academic_subjects WHERE name LIKE ? OR code LIKE ? LIMIT 10",
+                "SELECT id, name, code, status FROM academic_subjects WHERE name LIKE ? ESCAPE '\\' OR code LIKE ? ESCAPE '\\' LIMIT 10",
                 (like, like),
             ).fetchall()
             results["official_assignments"] = db.execute(
-                "SELECT oa.id, oa.title, oa.deadline_date, oa.status, s.name AS subject_name FROM official_assignments oa JOIN academic_subjects s ON s.id = oa.subject_id WHERE oa.title LIKE ? OR s.name LIKE ? LIMIT 10",
+                "SELECT oa.id, oa.title, oa.deadline_date, oa.status, s.name AS subject_name FROM official_assignments oa JOIN academic_subjects s ON s.id = oa.subject_id WHERE oa.title LIKE ? ESCAPE '\\' OR s.name LIKE ? ESCAPE '\\' LIMIT 10",
                 (like, like),
             ).fetchall()
             results["announcements"] = db.execute(
-                "SELECT id, title, priority, created_at FROM announcements WHERE title LIKE ? OR body LIKE ? LIMIT 8",
+                "SELECT id, title, priority, created_at FROM announcements WHERE title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' LIMIT 8",
                 (like, like),
             ).fetchall()
         else:
             results["official_subjects"] = db.execute(
-                "SELECT s.id, s.name, s.code FROM subject_enrollments se JOIN academic_subjects s ON s.id = se.subject_id WHERE se.student_id = ? AND se.status = 'Active' AND (s.name LIKE ? OR s.code LIKE ?) LIMIT 10",
+                "SELECT s.id, s.name, s.code FROM subject_enrollments se JOIN academic_subjects s ON s.id = se.subject_id WHERE se.student_id = ? AND se.status = 'Active' AND (s.name LIKE ? ESCAPE '\\' OR s.code LIKE ? ESCAPE '\\') LIMIT 10",
                 (uid, like, like),
             ).fetchall()
             results["official_assignments"] = db.execute(
-                "SELECT oa.id, oa.title, oa.deadline_date, s.name AS subject_name FROM assignment_recipients ar JOIN official_assignments oa ON oa.id = ar.assignment_id JOIN academic_subjects s ON s.id = oa.subject_id WHERE ar.student_id = ? AND oa.status = 'Published' AND (oa.title LIKE ? OR s.name LIKE ?) LIMIT 10",
+                "SELECT oa.id, oa.title, oa.deadline_date, s.name AS subject_name FROM assignment_recipients ar JOIN official_assignments oa ON oa.id = ar.assignment_id JOIN academic_subjects s ON s.id = oa.subject_id WHERE ar.student_id = ? AND oa.status = 'Published' AND (oa.title LIKE ? ESCAPE '\\' OR s.name LIKE ? ESCAPE '\\') LIMIT 10",
                 (uid, like, like),
             ).fetchall()
             results["announcements"] = db.execute(
-                "SELECT a.id, a.title, a.priority, a.created_at FROM announcement_recipients ar JOIN announcements a ON a.id = ar.announcement_id WHERE ar.user_id = ? AND a.status = 'Published' AND (a.title LIKE ? OR a.body LIKE ?) LIMIT 8",
+                "SELECT a.id, a.title, a.priority, a.created_at FROM announcement_recipients ar JOIN announcements a ON a.id = ar.announcement_id WHERE ar.user_id = ? AND a.status = 'Published' AND (a.title LIKE ? ESCAPE '\\' OR a.body LIKE ? ESCAPE '\\') LIMIT 8",
                 (uid, like, like),
             ).fetchall()
             results["personal_assignments"] = db.execute(
-                "SELECT a.id, a.title, a.due_date, s.subject_name FROM assignments a JOIN subjects s ON s.id = a.subject_id WHERE a.user_id = ? AND (a.title LIKE ? OR s.subject_name LIKE ?) LIMIT 10",
+                "SELECT a.id, a.title, a.due_date, s.subject_name FROM assignments a JOIN subjects s ON s.id = a.subject_id WHERE a.user_id = ? AND (a.title LIKE ? ESCAPE '\\' OR s.subject_name LIKE ? ESCAPE '\\') LIMIT 10",
                 (uid, like, like),
             ).fetchall()
     return render_template("search.html", query=q, results=results, is_admin=(role == "ADMIN"))
