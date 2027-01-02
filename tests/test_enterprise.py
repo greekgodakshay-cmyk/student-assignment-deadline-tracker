@@ -56,7 +56,7 @@ def test_healthz_readyz_and_request_headers(client):
     assert h.status_code == 200
     hdata = h.get_json()
     assert hdata["status"] == "ok"
-    assert hdata["version"] == "2.1.0"
+    assert hdata["version"] == "3.0.0"
     assert "X-Request-ID" in h.headers
     assert "X-Response-Time-Ms" in h.headers
 

@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Extension Requests &mdash; Mentor Portal{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / Extension Requests</nav>
+        <h1>Deadline Extension Requests</h1>
+        <p class="muted">Approving a request applies an individual deadline override for that student only &mdash; the rest of the class keeps the original deadline.</p>
+    </div>
+    <div class="page-actions">
+        <a href="{{ url_for('admin.extension_requests', status='All') }}" class="btn btn-outline btn-sm {% if status_filter == 'All' %}active{% endif %}">All</a>
+        <a href="{{ url_for('admin.extension_requests', status='Pending') }}" class="btn btn-outline btn-sm {% if status_filter == 'Pending' %}active{% endif %}">Pending</a>
+        <a href="{{ url_for('admin.extension_requests', status='Approved') }}" class="btn btn-outline btn-sm {% if status_filter == 'Approved' %}active{% endif %}">Approved</a>
+        <a href="{{ url_for('admin.extension_requests', status='Rejected') }}" class="btn btn-outline btn-sm {% if status_filter == 'Rejected' %}active{% endif %}">Rejected</a>
+    </div>
+</div>
+
+<section class="card section-card">
+    {% if requests %}
+        <div class="announcement-list">
+            {% for r in requests %}
+            <article class="announcement-item {% if r.status == 'Pending' %}is-pinned{% endif %}">
+                <div class="section-head">
+                    <div>
+                        <span class="badge {{ 'badge-status-completed' if r.status == 'Approved' else ('badge-overdue' if r.status == 'Rejected' else 'badge-eval-submitted') }}">{{ r.status }}</span>
+                        <strong><a href="{{ url_for('admin.student_detail', student_id=r.student_id) }}">{{ r.student_name }}</a></strong>
+                        <span class="muted small-text">{{ r.student_usn or r.student_email }}</span>
+                    </div>
+                    <span class="muted small-text tabular-num">Requested {{ r.created_at }}</span>
+                </div>
+                <h3><a href="{{ url_for('admin.assignment_detail', assignment_id=r.assignment_id) }}">{{ r.assignment_title }}</a> <span class="subject-code-tag">{{ r.subject_code }}</span></h3>
+                <p>{{ r.reason }}</p>
+                <p class="muted small-text tabular-num">Original: <strong>{{ r.orig_deadline_date }} {{ r.orig_deadline_time }} IST</strong> &rarr; Requested: <strong>{{ r.requested_date }} {{ r.requested_time }} IST</strong></p>
+
+                {% if r.status == 'Pending' %}
+                <form action="{{ url_for('admin.decide_extension', req_id=r.id) }}" method="post" class="bulk-toolbar">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="date" name="granted_date" value="{{ r.requested_date }}" required>
+                    <input type="time" name="granted_time" value="{{ r.requested_time }}" required>
+                    <input type="text" name="mentor_note" placeholder="Optional note to student..." class="search-grow">
+                    <button type="submit" name="decision" value="Approved" class="btn btn-primary btn-sm">Approve Override</button>
+                    <button type="submit" name="decision" value="Rejected" class="btn btn-danger btn-sm">Reject</button>
+                </form>
+                {% else %}
+                    <p class="small-text">
+                        {% if r.granted_date %}<strong>Granted:</strong> <span class="tabular-num">{{ r.granted_date }} {{ r.granted_time }} IST</span> &middot; {% endif %}
+                        {% if r.mentor_note %}<strong>Note:</strong> {{ r.mentor_note }}{% endif %}
+                    </p>
+                {% endif %}
+            </article>
+            {% endfor %}
+        </div>
+    {% else %}
+        <p class="empty-state">No deadline extension requests match this filter.</p>
+    {% endif %}
+</section>
+{% endblock %}

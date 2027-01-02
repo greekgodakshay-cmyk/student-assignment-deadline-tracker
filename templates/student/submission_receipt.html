@@ -53,5 +53,22 @@
         {% if receipt.feedback %}<div>{{ receipt.feedback }}</div>{% endif %}
     </div>
     {% endif %}
+
+    {% if rubric_breakdown %}
+    <div class="table-wrap" style="margin-top: 14px;">
+        <table>
+            <thead><tr><th>Rubric Criterion</th><th>Score</th><th>Remark</th></tr></thead>
+            <tbody>
+                {% for rb in rubric_breakdown %}
+                <tr>
+                    <td>{{ rb.criterion_name }}</td>
+                    <td class="tabular-num">{{ (rb.score|string + ' / ' + rb.max_points|string) if rb.score is not none else ('— / ' + rb.max_points|string) }}</td>
+                    <td class="muted small-text">{{ rb.comment or '—' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
 </section>
 {% endblock %}

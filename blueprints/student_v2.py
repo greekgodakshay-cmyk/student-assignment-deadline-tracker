@@ -20,6 +20,7 @@ from flask import (
     current_app,
     flash,
     g,
+    jsonify,
     redirect,
     render_template,
     request,
@@ -27,6 +28,7 @@ from flask import (
     session,
     url_for,
 )
+from datetime import date
 
 import database
 from authz import login_required, student_required
@@ -49,6 +51,7 @@ from v2_services import (
     get_latest_submission_map,
     log_audit,
 )
+from v3_services import build_student_transcript
 
 student_v2_bp = Blueprint("student_v2", __name__)
 
@@ -108,13 +111,14 @@ def my_assignments() -> Any:
 
     rows = db.execute(
         """
-        SELECT ar.progress_status, ar.assigned_at,
+        SELECT ar.progress_status, ar.assigned_at, ar.custom_deadline_date, ar.custom_deadline_time,
                oa.*, s.name AS subject_name, s.code AS subject_code, s.color AS subject_color
         FROM assignment_recipients ar
         JOIN official_assignments oa ON oa.id = ar.assignment_id
         JOIN academic_subjects s ON s.id = oa.subject_id
         WHERE ar.student_id = ? AND oa.status = 'Published'
-        ORDER BY oa.deadline_date ASC, oa.deadline_time ASC
+        ORDER BY COALESCE(ar.custom_deadline_date, oa.deadline_date) ASC,
+                 COALESCE(ar.custom_deadline_time, oa.deadline_time) ASC
         """,
         (uid,),
     ).fetchall()
@@ -128,8 +132,10 @@ def my_assignments() -> Any:
             continue
         if q and q not in (r["title"] + " " + r["subject_name"] + " " + (r["subject_code"] or "")).lower():
             continue
+        eff_date = r["custom_deadline_date"] or r["deadline_date"]
+        eff_time = r["custom_deadline_time"] or r["deadline_time"]
         sub = latest_map.get((aid, uid))
-        past_dl = is_past_deadline(r["deadline_date"], r["deadline_time"], reference=ref_now)
+        past_dl = is_past_deadline(eff_date, eff_time, reference=ref_now)
         is_overdue = past_dl and (sub is None or sub["evaluation_status"] == "Returned for Revision")
         display_status = sub["evaluation_status"] if sub is not None else r["progress_status"]
         if status_filter == "overdue" and not is_overdue:
@@ -145,10 +151,13 @@ def my_assignments() -> Any:
         items.append(
             {
                 **dict(r),
+                "deadline_date": eff_date,
+                "deadline_time": eff_time,
+                "has_extension": bool(r["custom_deadline_date"]),
                 "submission": sub,
                 "is_overdue": is_overdue,
                 "display_status": display_status,
-                "countdown": time_remaining_label(r["deadline_date"], r["deadline_time"]),
+                "countdown": time_remaining_label(eff_date, eff_time),
             }
         )
 
@@ -176,6 +185,68 @@ def my_assignments() -> Any:
     )
 
 
+@student_v2_bp.route("/my-assignments/board")
+@student_required
+def assignment_board() -> Any:
+    """Interactive Official Coursework Kanban Board grouped by real workflow state."""
+    db = database.get_db()
+    uid = int(g.user["id"])
+    rows = db.execute(
+        """
+        SELECT ar.progress_status, ar.custom_deadline_date, ar.custom_deadline_time,
+               oa.id, oa.title, oa.priority, oa.max_marks, oa.deadline_date, oa.deadline_time,
+               s.name AS subject_name, s.code AS subject_code, s.color AS subject_color
+        FROM assignment_recipients ar
+        JOIN official_assignments oa ON oa.id = ar.assignment_id
+        JOIN academic_subjects s ON s.id = oa.subject_id
+        WHERE ar.student_id = ? AND oa.status = 'Published'
+        ORDER BY COALESCE(ar.custom_deadline_date, oa.deadline_date) ASC
+        """,
+        (uid,),
+    ).fetchall()
+    latest_map = get_latest_submission_map(db, student_id=uid)
+    ref_now = now_ist()
+    columns: dict[str, list[dict[str, Any]]] = {
+        "Assigned": [],
+        "In Progress": [],
+        "Submitted / Review": [],
+        "Evaluated / Revision": [],
+    }
+    for r in rows:
+        sub = latest_map.get((int(r["id"]), uid))
+        eff_d = r["custom_deadline_date"] or r["deadline_date"]
+        eff_t = r["custom_deadline_time"] or r["deadline_time"]
+        is_overdue = is_past_deadline(eff_d, eff_t, reference=ref_now) and (sub is None or sub["evaluation_status"] == "Returned for Revision")
+        card = {
+            **dict(r),
+            "effective_date": eff_d,
+            "effective_time": eff_t,
+            "has_extension": bool(r["custom_deadline_date"]),
+            "submission": sub,
+            "is_overdue": is_overdue,
+            "countdown": time_remaining_label(eff_d, eff_t),
+        }
+        if sub is None:
+            if r["progress_status"] == "In Progress":
+                columns["In Progress"].append(card)
+            else:
+                columns["Assigned"].append(card)
+        elif sub["evaluation_status"] in ("Evaluated", "Returned for Revision"):
+            columns["Evaluated / Revision"].append(card)
+        else:
+            columns["Submitted / Review"].append(card)
+    return render_template("student/assignment_board.html", columns=columns)
+
+
+@student_v2_bp.route("/my-transcript")
+@student_required
+def my_transcript() -> Any:
+    """Printable Official Academic Transcript with CGPA, letter grades & earned badges."""
+    db = database.get_db()
+    transcript = build_student_transcript(db, int(g.user["id"]))
+    return render_template("student/transcript.html", tr=transcript)
+
+
 @student_v2_bp.route("/my-assignments/<int:assignment_id>")
 @student_required
 def my_assignment_detail(assignment_id: int) -> Any:
@@ -183,7 +254,7 @@ def my_assignment_detail(assignment_id: int) -> Any:
     uid = int(g.user["id"])
     row = db.execute(
         """
-        SELECT ar.progress_status, ar.assigned_at,
+        SELECT ar.progress_status, ar.assigned_at, ar.custom_deadline_date, ar.custom_deadline_time,
                oa.*, s.name AS subject_name, s.code AS subject_code, s.color AS subject_color
         FROM assignment_recipients ar
         JOIN official_assignments oa ON oa.id = ar.assignment_id
@@ -195,6 +266,9 @@ def my_assignment_detail(assignment_id: int) -> Any:
     if row is None:
         abort(403)
 
+    eff_date = row["custom_deadline_date"] or row["deadline_date"]
+    eff_time = row["custom_deadline_time"] or row["deadline_time"]
+
     submissions = db.execute(
         """
         SELECT * FROM submissions
@@ -205,7 +279,7 @@ def my_assignment_detail(assignment_id: int) -> Any:
     ).fetchall()
 
     latest = submissions[0] if submissions else None
-    past_dl = is_past_deadline(row["deadline_date"], row["deadline_time"], reference=now_ist())
+    past_dl = is_past_deadline(eff_date, eff_time, reference=now_ist())
     can_upload = True
     upload_block_reason = ""
     if past_dl and not row["allow_late"]:
@@ -215,20 +289,169 @@ def my_assignment_detail(assignment_id: int) -> Any:
         can_upload = False
         upload_block_reason = "Resubmission is disabled for this assignment."
 
+    rubrics = db.execute(
+        "SELECT * FROM assignment_rubrics WHERE assignment_id = ? ORDER BY sort_order ASC, id ASC",
+        (assignment_id,),
+    ).fetchall()
+    rubric_scores = {}
+    if latest is not None and rubrics:
+        for sr in db.execute(
+            "SELECT * FROM submission_rubric_scores WHERE submission_id = ?",
+            (latest["id"],),
+        ).fetchall():
+            rubric_scores[int(sr["rubric_id"])] = sr
+
+    # Strict Q&A isolation: class comments + ONLY this student's private thread
+    comments = db.execute(
+        """
+        SELECT c.*, u.name AS author_name
+        FROM assignment_comments c JOIN users u ON u.id = c.author_id
+        WHERE c.assignment_id = ?
+          AND (c.is_private = 0 OR c.private_student_id = ?)
+        ORDER BY c.is_pinned DESC, c.created_at ASC, c.id ASC
+        """,
+        (assignment_id, uid),
+    ).fetchall()
+
+    ext_requests = db.execute(
+        """
+        SELECT * FROM extension_requests
+        WHERE assignment_id = ? AND student_id = ?
+        ORDER BY created_at DESC, id DESC
+        """,
+        (assignment_id, uid),
+    ).fetchall()
+
     return render_template(
         "student/assignment_detail.html",
         assignment=row,
+        effective_deadline_date=eff_date,
+        effective_deadline_time=eff_time,
+        has_extension=bool(row["custom_deadline_date"]),
         submissions=submissions,
         latest=latest,
+        rubrics=rubrics,
+        rubric_scores=rubric_scores,
+        comments=comments,
+        ext_requests=ext_requests,
         is_overdue=past_dl and (latest is None or latest["evaluation_status"] == "Returned for Revision"),
         past_dl=past_dl,
         can_upload=can_upload,
         upload_block_reason=upload_block_reason,
-        countdown=time_remaining_label(row["deadline_date"], row["deadline_time"]),
+        countdown=time_remaining_label(eff_date, eff_time),
         format_file_size=format_file_size,
         format_ist_display=format_ist_display,
         max_upload_mb=current_app.config["MAX_UPLOAD_MB"],
     )
+
+
+@student_v2_bp.route("/my-assignments/<int:assignment_id>/comments", methods=["POST"])
+@student_required
+def post_comment(assignment_id: int) -> Any:
+    db = database.get_db()
+    uid = int(g.user["id"])
+    rec = db.execute(
+        """
+        SELECT oa.id, oa.title
+        FROM assignment_recipients ar JOIN official_assignments oa ON oa.id = ar.assignment_id
+        WHERE ar.assignment_id = ? AND ar.student_id = ? AND oa.status = 'Published'
+        """,
+        (assignment_id, uid),
+    ).fetchone()
+    if rec is None:
+        abort(403)
+    body = (request.form.get("body") or "").strip()[:2000]
+    if not body:
+        flash("Question or comment cannot be empty.", "error")
+        return redirect(url_for("student_v2.my_assignment_detail", assignment_id=assignment_id))
+    is_private = 1 if request.form.get("is_private") == "1" else 0
+    priv_sid = uid if is_private else None
+    cur = db.execute(
+        """
+        INSERT INTO assignment_comments
+            (assignment_id, author_id, author_role, body, is_private, private_student_id, is_pinned, created_at)
+        VALUES (?, ?, 'STUDENT', ?, ?, ?, 0, ?)
+        """,
+        (assignment_id, uid, body, is_private, priv_sid, now_ist_iso()),
+    )
+    admin_row = db.execute("SELECT id FROM users WHERE role = 'ADMIN' LIMIT 1").fetchone()
+    if admin_row is not None:
+        create_notification(
+            db, int(admin_row["id"]), "message",
+            f"Question on {rec['title']}",
+            f"{g.user['name']}" + (" [Private]" if is_private else "") + f": {body[:140]}",
+            dedupe_key=f"stu_qa:{cur.lastrowid}:admin",
+            link_url=f"/admin/assignments/{assignment_id}",
+        )
+    log_audit(
+        db, uid, "STUDENT", "assignment_comment_posted", "official_assignment",
+        f"Student id={uid} posted {'private' if is_private else 'class'} question on assignment id={assignment_id}.",
+        int(cur.lastrowid), request.remote_addr,
+    )
+    db.commit()
+    flash("Question posted.", "success")
+    return redirect(url_for("student_v2.my_assignment_detail", assignment_id=assignment_id))
+
+
+@student_v2_bp.route("/my-assignments/<int:assignment_id>/request-extension", methods=["POST"])
+@student_required
+def request_extension(assignment_id: int) -> Any:
+    db = database.get_db()
+    uid = int(g.user["id"])
+    rec = db.execute(
+        """
+        SELECT oa.id, oa.title
+        FROM assignment_recipients ar JOIN official_assignments oa ON oa.id = ar.assignment_id
+        WHERE ar.assignment_id = ? AND ar.student_id = ? AND oa.status = 'Published'
+        """,
+        (assignment_id, uid),
+    ).fetchone()
+    if rec is None:
+        abort(403)
+    pending_exists = db.execute(
+        "SELECT 1 FROM extension_requests WHERE assignment_id = ? AND student_id = ? AND status = 'Pending'",
+        (assignment_id, uid),
+    ).fetchone()
+    if pending_exists is not None:
+        flash("You already have a pending extension request for this assignment.", "error")
+        return redirect(url_for("student_v2.my_assignment_detail", assignment_id=assignment_id))
+    req_date = (request.form.get("requested_date") or "").strip()
+    req_time = (request.form.get("requested_time") or "23:59").strip()[:5]
+    reason = (request.form.get("reason") or "").strip()[:1000]
+    try:
+        date.fromisoformat(req_date)
+    except ValueError:
+        flash("Enter a valid requested deadline date (YYYY-MM-DD).", "error")
+        return redirect(url_for("student_v2.my_assignment_detail", assignment_id=assignment_id))
+    if len(reason) < 8:
+        flash("Please provide a brief justification (at least 8 characters).", "error")
+        return redirect(url_for("student_v2.my_assignment_detail", assignment_id=assignment_id))
+
+    cur = db.execute(
+        """
+        INSERT INTO extension_requests
+            (assignment_id, student_id, requested_date, requested_time, reason, status, created_at)
+        VALUES (?, ?, ?, ?, ?, 'Pending', ?)
+        """,
+        (assignment_id, uid, req_date, req_time, reason, now_ist_iso()),
+    )
+    admin_row = db.execute("SELECT id FROM users WHERE role = 'ADMIN' LIMIT 1").fetchone()
+    if admin_row is not None:
+        create_notification(
+            db, int(admin_row["id"]), "message",
+            f"Extension Request: {rec['title']}",
+            f"{g.user['name']} requested until {req_date} {req_time} IST.",
+            dedupe_key=f"ext_req:{cur.lastrowid}:admin",
+            link_url="/admin/extensions",
+        )
+    log_audit(
+        db, uid, "STUDENT", "extension_requested", "extension_request",
+        f"Student id={uid} requested deadline extension for assignment id={assignment_id}.",
+        int(cur.lastrowid), request.remote_addr,
+    )
+    db.commit()
+    flash("Extension request submitted to your mentor.", "success")
+    return redirect(url_for("student_v2.my_assignment_detail", assignment_id=assignment_id))
 
 
 @student_v2_bp.route("/my-assignments/<int:assignment_id>/progress", methods=["POST"])
@@ -369,7 +592,9 @@ def submit_document(assignment_id: int) -> Any:
     uid = int(g.user["id"])
     row = db.execute(
         """
-        SELECT oa.*, ar.progress_status
+        SELECT oa.*, ar.progress_status,
+               COALESCE(ar.custom_deadline_date, oa.deadline_date) AS effective_deadline_date,
+               COALESCE(ar.custom_deadline_time, oa.deadline_time) AS effective_deadline_time
         FROM assignment_recipients ar
         JOIN official_assignments oa ON oa.id = ar.assignment_id
         WHERE ar.assignment_id = ? AND ar.student_id = ? AND oa.status = 'Published'
@@ -382,7 +607,7 @@ def submit_document(assignment_id: int) -> Any:
     # Server-side timestamp strictly (NEVER trust client date/time!)
     server_now = now_ist()
     submitted_at_iso = server_now.strftime("%Y-%m-%d %H:%M:%S")
-    is_late = 1 if is_past_deadline(row["deadline_date"], row["deadline_time"], reference=server_now) else 0
+    is_late = 1 if is_past_deadline(row["effective_deadline_date"], row["effective_deadline_time"], reference=server_now) else 0
 
     if is_late and not row["allow_late"]:
         flash("Late submissions are not allowed for this assignment.", "error")
@@ -518,9 +743,20 @@ def submission_receipt(submission_id: int) -> Any:
     ).fetchone()
     if row is None:
         abort(403)
+    rubric_breakdown = db.execute(
+        """
+        SELECT r.criterion_name, r.max_points, s.score, s.comment
+        FROM assignment_rubrics r
+        LEFT JOIN submission_rubric_scores s ON s.rubric_id = r.id AND s.submission_id = ?
+        WHERE r.assignment_id = ?
+        ORDER BY r.sort_order ASC, r.id ASC
+        """,
+        (submission_id, row["assignment_id"]),
+    ).fetchall()
     return render_template(
         "student/submission_receipt.html",
         receipt=row,
+        rubric_breakdown=rubric_breakdown,
         format_file_size=format_file_size,
         format_ist_display=format_ist_display,
     )
@@ -586,6 +822,111 @@ def announcements() -> Any:
     db.execute("UPDATE direct_messages SET is_read = 1 WHERE recipient_id = ? AND is_read = 0", (uid,))
     db.commit()
     return render_template("student/announcements.html", announcements=rows, messages=messages)
+
+
+@student_v2_bp.route("/announcements/reply", methods=["POST"])
+@student_required
+def reply_to_mentor() -> Any:
+    """Two-way academic messaging: student replies directly to the sole Mentor/ADMIN."""
+    db = database.get_db()
+    uid = int(g.user["id"])
+    admin_row = db.execute("SELECT id FROM users WHERE role = 'ADMIN' LIMIT 1").fetchone()
+    if admin_row is None:
+        flash("No mentor account is currently available.", "error")
+        return redirect(url_for("student_v2.announcements"))
+    subject = (request.form.get("subject") or "").strip()[:160]
+    body = (request.form.get("body") or "").strip()[:2000]
+    if not subject or not body:
+        flash("Subject and message content are required.", "error")
+        return redirect(url_for("student_v2.announcements"))
+    cur = db.execute(
+        "INSERT INTO direct_messages (sender_id, recipient_id, subject, body, created_at) VALUES (?, ?, ?, ?, ?)",
+        (uid, int(admin_row["id"]), subject, body, now_ist_iso()),
+    )
+    create_notification(
+        db, int(admin_row["id"]), "message",
+        f"Student Message: {subject[:80]}",
+        f"{g.user['name']}: {body[:160]}",
+        dedupe_key=f"stu_msg:{cur.lastrowid}:admin",
+        link_url="/admin/messages",
+    )
+    log_audit(
+        db, uid, "STUDENT", "student_message_sent", "message",
+        f"Student id={uid} sent academic message to mentor.", int(cur.lastrowid), request.remote_addr,
+    )
+    db.commit()
+    flash("Message sent to your mentor.", "success")
+    return redirect(url_for("student_v2.announcements"))
+
+
+@student_v2_bp.route("/profile/export-data")
+@student_required
+def export_personal_data() -> Any:
+    """GDPR/institutional data portability JSON export (strictly owner-scoped, zero credentials)."""
+    db = database.get_db()
+    uid = int(g.user["id"])
+    profile = db.execute(
+        "SELECT id, name, email, role, usn, department, semester, section, last_login_at, created_at FROM users WHERE id = ?",
+        (uid,),
+    ).fetchone()
+    enrollments = [
+        dict(r)
+        for r in db.execute(
+            """
+            SELECT s.name, s.code, se.status, se.enrolled_at
+            FROM subject_enrollments se JOIN academic_subjects s ON s.id = se.subject_id
+            WHERE se.student_id = ?
+            """,
+            (uid,),
+        ).fetchall()
+    ]
+    assignments = [
+        dict(r)
+        for r in db.execute(
+            """
+            SELECT oa.id, oa.title, oa.deadline_date, oa.deadline_time,
+                   ar.custom_deadline_date, ar.custom_deadline_time, ar.progress_status
+            FROM assignment_recipients ar JOIN official_assignments oa ON oa.id = ar.assignment_id
+            WHERE ar.student_id = ?
+            """,
+            (uid,),
+        ).fetchall()
+    ]
+    submissions = [
+        dict(r)
+        for r in db.execute(
+            """
+            SELECT id, assignment_id, version_number, original_filename, file_size,
+                   file_type, sha256_hash, submitted_at, is_late, evaluation_status, marks, feedback
+            FROM submissions WHERE student_id = ? ORDER BY submitted_at DESC
+            """,
+            (uid,),
+        ).fetchall()
+    ]
+    extensions = [
+        dict(r)
+        for r in db.execute(
+            "SELECT id, assignment_id, requested_date, requested_time, reason, status, granted_date, granted_time, mentor_note, created_at FROM extension_requests WHERE student_id = ?",
+            (uid,),
+        ).fetchall()
+    ]
+    log_audit(
+        db, uid, "STUDENT", "personal_data_exported", "user",
+        f"Student id={uid} exported personal academic data JSON.", uid, request.remote_addr,
+    )
+    db.commit()
+    resp = jsonify(
+        {
+            "exported_at_ist": now_ist_iso(),
+            "profile": dict(profile) if profile else {},
+            "enrollments": enrollments,
+            "official_assignments": assignments,
+            "submissions": submissions,
+            "extension_requests": extensions,
+        }
+    )
+    resp.headers["Content-Disposition"] = 'attachment; filename="my_academic_data.json"'
+    return resp
 
 
 # ---------------------------------------------------------------------------

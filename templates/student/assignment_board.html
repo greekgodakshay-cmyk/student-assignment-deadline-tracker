@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Coursework Board &mdash; Student Assignment Tracker{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('dashboard') }}">Dashboard</a> / <a href="{{ url_for('student_v2.my_assignments') }}">My Assignments</a> / Board</nav>
+        <h1>Official Coursework Board</h1>
+        <p class="muted">Visual workflow tracker grouped by live submission and evaluation status.</p>
+    </div>
+    <div class="page-actions">
+        <a href="{{ url_for('student_v2.my_assignments') }}" class="btn btn-outline btn-sm">List View</a>
+        <a href="{{ url_for('student_v2.export_calendar_ics') }}" class="btn btn-outline btn-sm">Export .ics</a>
+    </div>
+</div>
+
+<div class="kanban-grid">
+    {% for col_name, cards in columns.items() %}
+    <section class="card kanban-col">
+        <div class="kanban-col-head">
+            <h2>{{ col_name }}</h2>
+            <span class="count-pill tabular-num">{{ cards|length }}</span>
+        </div>
+        {% if cards %}
+            <div class="kanban-stack">
+                {% for card in cards %}
+                <a href="{{ url_for('student_v2.my_assignment_detail', assignment_id=card.id) }}" class="kanban-card {% if card.is_overdue %}is-overdue{% endif %}" style="border-left-color: {{ card.subject_color }};">
+                    <div class="small-text muted">{{ card.subject_code }} &middot; <span class="badge badge-priority-{{ card.priority|lower }}">{{ card.priority }}</span></div>
+                    <strong>{{ card.title }}</strong>
+                    <div class="small-text tabular-num {{ 'overdue-text' if card.is_overdue else 'muted' }}">
+                        {{ card.effective_date }} {{ card.effective_time }} IST &middot; {{ card.countdown }}
+                    </div>
+                    {% if card.has_extension %}<span class="badge badge-eval-under-review">Extended</span>{% endif %}
+                    {% if card.submission and card.submission.marks is not none %}
+                        <span class="badge badge-status-completed tabular-num">{{ card.submission.marks }} / {{ card.max_marks }}</span>
+                    {% elif card.submission %}
+                        <span class="badge badge-eval-{{ card.submission.evaluation_status|lower|replace(' ', '-') }}">{{ card.submission.evaluation_status }}</span>
+                    {% endif %}
+                </a>
+                {% endfor %}
+            </div>
+        {% else %}
+            <p class="muted small-text kanban-empty">No items here.</p>
+        {% endif %}
+    </section>
+    {% endfor %}
+</div>
+{% endblock %}

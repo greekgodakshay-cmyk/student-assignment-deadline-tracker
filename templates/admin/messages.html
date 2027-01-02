@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Messages &mdash; Mentor Portal{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / Messages</nav>
+        <h1>Academic Messaging Inbox</h1>
+        <p class="muted">Two-way private academic communication between students and mentor.</p>
+    </div>
+</div>
+
+<div class="dashboard-split">
+    <section class="card section-card">
+        <h2>Student Inbox</h2>
+        {% if inbox %}
+            <div class="announcement-list">
+                {% for m in inbox %}
+                <article class="announcement-item">
+                    <div class="muted small-text"><strong><a href="{{ url_for('admin.student_detail', student_id=m.sender_id) }}">{{ m.sender_name }}</a></strong> ({{ m.sender_usn or m.sender_email }}) &middot; {{ m.created_at | ist_datetime }}</div>
+                    <h3>{{ m.subject }}</h3>
+                    <p>{{ m.body }}</p>
+                    <form action="{{ url_for('admin.reply_message') }}" method="post" class="stack-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="recipient_id" value="{{ m.sender_id }}">
+                        <input type="hidden" name="subject" value="Re: {{ m.subject[:140] }}">
+                        <input type="text" name="body" placeholder="Quick reply to {{ m.sender_name }}..." required maxlength="2000">
+                        <button type="submit" class="btn btn-outline btn-sm">Reply</button>
+                    </form>
+                </article>
+                {% endfor %}
+            </div>
+        {% else %}
+            <p class="empty-state">No incoming student messages yet.</p>
+        {% endif %}
+    </section>
+
+    <section class="card section-card">
+        <h2>Compose New Message</h2>
+        <form action="{{ url_for('admin.reply_message') }}" method="post" class="stack-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <select name="recipient_id" required>
+                <option value="">Select student...</option>
+                {% for s in students_list %}<option value="{{ s.id }}">{{ s.name }} {% if s.usn %}({{ s.usn }}){% endif %}</option>{% endfor %}
+            </select>
+            <input type="text" name="subject" placeholder="Subject" required maxlength="160">
+            <textarea name="body" rows="3" placeholder="Message..." required maxlength="2000"></textarea>
+            <button type="submit" class="btn btn-primary btn-sm">Send Message</button>
+        </form>
+        {% if sent %}
+            <hr class="soft-divider">
+            <h3 class="mini-head">Recently Sent</h3>
+            <ul class="compact-list">
+                {% for m in sent[:8] %}
+                <li><strong>{{ m.subject }}</strong> &rarr; {{ m.recipient_name }} <div class="muted small-text">{{ m.created_at | ist_datetime }}</div></li>
+                {% endfor %}
+            </ul>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

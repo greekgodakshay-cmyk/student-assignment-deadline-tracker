@@ -9,6 +9,8 @@
         <p class="muted">Coursework published by your mentor with server-verified document submissions (IST).</p>
     </div>
     <div class="page-actions">
+        <a href="{{ url_for('student_v2.assignment_board') }}" class="btn btn-outline btn-sm">Board View</a>
+        <a href="{{ url_for('student_v2.my_transcript') }}" class="btn btn-outline btn-sm">Transcript</a>
         <a href="{{ url_for('student_v2.export_calendar_ics') }}" class="btn btn-outline btn-sm">Export Calendar (.ics)</a>
         <a href="{{ url_for('assignments') }}" class="btn btn-outline btn-sm">Personal Tasks &rarr;</a>
     </div>

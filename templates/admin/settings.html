@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Institutional Settings &mdash; Mentor Portal{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / Settings</nav>
+        <h1>Institutional Settings</h1>
+        <p class="muted">Configure branding, grading scale thresholds, and optional site-wide notices.</p>
+    </div>
+</div>
+
+<section class="card section-card" style="max-width: 720px;">
+    <form method="post" class="stack-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="form-group">
+            <label for="inst-name">Institution Name</label>
+            <input id="inst-name" type="text" name="institution_name" value="{{ settings.institution_name }}" maxlength="120" required>
+        </div>
+        <div class="form-grid-2">
+            <div class="form-group">
+                <label for="dept-name">Department Name</label>
+                <input id="dept-name" type="text" name="department_name" value="{{ settings.department_name }}" maxlength="120">
+            </div>
+            <div class="form-group">
+                <label for="acad-year">Academic Year</label>
+                <input id="acad-year" type="text" name="academic_year" value="{{ settings.academic_year }}" maxlength="20" placeholder="2026-27">
+            </div>
+        </div>
+        <div class="form-grid-2">
+            <div class="form-group">
+                <label for="pass-pct">Pass Threshold (%)</label>
+                <input id="pass-pct" type="number" name="pass_percentage" min="0" max="100" value="{{ settings.pass_percentage }}">
+            </div>
+            <div class="form-group">
+                <label for="grace-min">Late Grace Window (minutes)</label>
+                <input id="grace-min" type="number" name="late_grace_minutes" min="0" max="1440" value="{{ settings.late_grace_minutes }}">
+            </div>
+        </div>
+        <div class="form-group">
+            <label for="notice-banner">Site-Wide Notice Banner (leave blank to hide)</label>
+            <input id="notice-banner" type="text" name="notice_banner" value="{{ settings.notice_banner }}" maxlength="280" placeholder="e.g., Semester 6 lab evaluations close Friday at 5:00 PM IST.">
+        </div>
+        <button type="submit" class="btn btn-primary">Save Settings</button>
+    </form>
+</section>
+{% endblock %}

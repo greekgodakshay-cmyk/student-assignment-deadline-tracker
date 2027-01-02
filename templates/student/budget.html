@@ -106,6 +106,106 @@
 
 <section class="card section-card">
     <div class="section-head">
+        <h2>Personal Savings Goals</h2>
+        <span class="muted small-text">Tracked in exact integer paise (₹) &mdash; strictly private</span>
+    </div>
+    {% if goals %}
+        <div class="subject-card-grid" style="margin-bottom: 14px;">
+            {% for gl in goals %}
+            <article class="announcement-item {% if gl.status == 'Completed' %}is-pinned{% endif %}">
+                <div class="section-head">
+                    <strong>{{ gl.title }}</strong>
+                    <span class="badge {{ 'badge-status-completed' if gl.status == 'Completed' else 'badge-eval-submitted' }}">{{ gl.status }}</span>
+                </div>
+                <div class="tabular-num small-text">{{ gl.saved_label }} / {{ gl.target_label }} ({{ gl.progress_pct }}%)</div>
+                <div class="progress-track" style="margin: 6px 0;"><div class="progress-fill" style="width: {{ gl.progress_pct }}%;"></div></div>
+                {% if gl.target_date %}<div class="muted small-text">Target date: {{ gl.target_date }}</div>{% endif %}
+                <form action="{{ url_for('budget.adjust_goal', goal_id=gl.id) }}" method="post" class="inline-enroll-form" style="margin-top: 8px;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="number" name="amount" step="0.01" min="0.01" placeholder="₹" class="w-80" required>
+                    <button type="submit" name="direction" value="add" class="btn btn-primary btn-sm">+ Add</button>
+                    <button type="submit" name="direction" value="withdraw" class="btn btn-outline btn-sm">&minus;</button>
+                </form>
+                <form action="{{ url_for('budget.delete_goal', goal_id=gl.id) }}" method="post" style="margin-top: 4px;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="btn btn-outline btn-sm">Delete Goal</button>
+                </form>
+            </article>
+            {% endfor %}
+        </div>
+    {% endif %}
+    <form action="{{ url_for('budget.add_goal') }}" method="post" class="filter-bar">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="text" name="title" placeholder="New goal (e.g., Laptop Fund)" required maxlength="100" class="search-grow">
+        <input type="number" name="target_amount" step="0.01" min="1" placeholder="Target ₹" required class="w-120">
+        <input type="number" name="initial_saved" step="0.01" min="0" placeholder="Saved ₹" class="w-120">
+        <input type="date" name="target_date">
+        <button type="submit" class="btn btn-primary btn-sm">+ Create Goal</button>
+    </form>
+</section>
+
+<div class="dashboard-split">
+    <section class="card section-card">
+        <div class="section-head">
+            <h2>Recurring Monthly Bills</h2>
+            <span class="muted small-text">One-click idempotent logging</span>
+        </div>
+        {% if bills %}
+            <ul class="compact-list" style="margin-bottom: 12px;">
+                {% for b in bills %}
+                <li class="attention-row">
+                    <div>
+                        <strong>{{ b.title }}</strong> <span class="subject-code-tag">{{ b.category }}</span>
+                        <div class="muted small-text tabular-num">{{ b.amount_label }} &middot; Due day {{ b.due_day }}</div>
+                    </div>
+                    <div class="page-actions">
+                        {% if b.paid_this_month %}
+                            <span class="badge badge-status-completed">Logged {{ summary.year_month }}</span>
+                        {% else %}
+                            <form action="{{ url_for('budget.log_bill_for_month', bill_id=b.id) }}" method="post">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <input type="hidden" name="year_month" value="{{ summary.year_month }}">
+                                <button type="submit" class="btn btn-primary btn-sm">Log for {{ summary.year_month }}</button>
+                            </form>
+                        {% endif %}
+                        <form action="{{ url_for('budget.delete_bill', bill_id=b.id) }}" method="post">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="btn btn-outline btn-sm">&times;</button>
+                        </form>
+                    </div>
+                </li>
+                {% endfor %}
+            </ul>
+        {% endif %}
+        <form action="{{ url_for('budget.add_bill') }}" method="post" class="filter-bar">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="text" name="title" placeholder="Bill (e.g., Hostel Rent)" required maxlength="100" class="search-grow">
+            <select name="category">{% for c in expense_categories %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</select>
+            <input type="number" name="amount" step="0.01" min="0.01" placeholder="₹" required class="w-80">
+            <input type="number" name="due_day" min="1" max="28" value="1" title="Due day of month (1-28)" class="w-80">
+            <button type="submit" class="btn btn-outline btn-sm">+ Add Bill</button>
+        </form>
+    </section>
+
+    <section class="card section-card">
+        <h2>6-Month Cashflow Trend</h2>
+        <div class="bar-chart bar-chart-compact">
+            {% for m in trend.series %}
+            <div class="bar-col" title="{{ m.label }} — Income {{ m.income_label }} / Expense {{ m.expense_label }}">
+                <div class="dual-bar-stack">
+                    <div class="bar-fill bar-income" style="height: {{ ((m.income_paise * 100) / trend.max_paise) | round }}%;"></div>
+                    <div class="bar-fill bar-expense" style="height: {{ ((m.expense_paise * 100) / trend.max_paise) | round }}%;"></div>
+                </div>
+                <span class="bar-label">{{ m.label }}</span>
+            </div>
+            {% endfor %}
+        </div>
+        <p class="muted small-text" style="margin-top: 8px;">Green = Income &middot; Crimson = Expense (exact integer paise)</p>
+    </section>
+</div>
+
+<section class="card section-card">
+    <div class="section-head">
         <h2>Transaction History</h2>
         <form method="get" action="{{ url_for('budget.index') }}" class="filter-bar">
             <input type="hidden" name="month" value="{{ summary.year_month }}">

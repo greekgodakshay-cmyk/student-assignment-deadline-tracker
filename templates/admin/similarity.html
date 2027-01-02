@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Integrity &amp; Similarity Report &mdash; {{ assignment.title }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / <a href="{{ url_for('admin.assignment_detail', assignment_id=assignment.id) }}">{{ assignment.title }}</a> / Similarity</nav>
+        <h1>Submission Integrity &amp; Similarity</h1>
+        <p class="muted">100% offline exact SHA-256 duplicate detection and 5-word shingle Jaccard overlap across TXT &amp; DOCX submissions.</p>
+    </div>
+    <a href="{{ url_for('admin.assignment_detail', assignment_id=assignment.id) }}" class="btn btn-outline btn-sm">&larr; Back to Assignment</a>
+</div>
+
+<section class="stats-grid stats-grid-5">
+    <div class="stat-card"><span class="stat-label">Checked Submissions</span><strong class="stat-value tabular-num">{{ report.total_checked }}</strong></div>
+    <div class="stat-card {{ 'stat-overdue' if report.exact_matches > 0 else 'stat-completed' }}"><span class="stat-label">Exact SHA-256 Matches</span><strong class="stat-value tabular-num">{{ report.exact_matches }}</strong></div>
+    <div class="stat-card {{ 'stat-overdue' if report.high_risk_pairs > 0 else 'stat-progress' }}"><span class="stat-label">High Overlap (&ge;60%)</span><strong class="stat-value tabular-num">{{ report.high_risk_pairs }}</strong></div>
+    <div class="stat-card stat-total"><span class="stat-label">Compared Pairs</span><strong class="stat-value tabular-num">{{ report.pairs|length }}</strong></div>
+    <div class="stat-card"><span class="stat-label">Privacy Mode</span><strong class="stat-value">Offline</strong></div>
+</section>
+
+<section class="card section-card">
+    <h2>Pairwise Similarity Results</h2>
+    {% if report.pairs %}
+        <div class="table-wrap">
+            <table>
+                <thead><tr><th>Student A</th><th>Student B</th><th>Overlap</th><th>Method</th><th>Risk Flag</th></tr></thead>
+                <tbody>
+                    {% for p in report.pairs %}
+                    <tr>
+                        <td><strong>{{ p.student_a }}</strong><div class="muted small-text">{{ p.file_a }}</div></td>
+                        <td><strong>{{ p.student_b }}</strong><div class="muted small-text">{{ p.file_b }}</div></td>
+                        <td class="tabular-num"><strong>{{ p.similarity_pct }}%</strong></td>
+                        <td><code>{{ p.method }}</code></td>
+                        <td><span class="badge {{ 'badge-risk-critical' if p.risk in ['Exact Match', 'High'] else ('badge-risk-moderate' if p.risk == 'Moderate' else 'badge-risk-low') }}">{{ p.risk }}</span></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="empty-state">No overlapping pairs detected across comparable submissions yet. Note: exact SHA-256 matches work for all file types; text shingle similarity inspects TXT and DOCX files offline.</p>
+    {% endif %}
+</section>
+{% endblock %}

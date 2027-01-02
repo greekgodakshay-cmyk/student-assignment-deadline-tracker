@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% block title %}Gradebook Matrix &mdash; Mentor Portal{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <nav class="breadcrumbs"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a> / Gradebook</nav>
+        <h1>Institutional Gradebook Matrix</h1>
+        <p class="muted">Students &times; published assignments with Indian 10-point grade points &amp; letter grades (pass threshold: {{ gb.pass_pct|int }}%).</p>
+    </div>
+    <div class="page-actions">
+        <a href="{{ url_for('admin.export_gradebook_csv', subject_id=filters.subject_id) }}" class="btn btn-outline btn-sm">Export CSV</a>
+    </div>
+</div>
+
+<section class="card section-card">
+    <form method="get" action="{{ url_for('admin.gradebook') }}" class="filter-bar">
+        <select name="subject_id">
+            <option value="">All Subjects</option>
+            {% for s in subjects %}<option value="{{ s.id }}" {% if filters.subject_id == s.id|string %}selected{% endif %}>{{ s.code }} &mdash; {{ s.name }}</option>{% endfor %}
+        </select>
+        <select name="department">
+            <option value="">All Branches</option>
+            {% for d in departments %}<option value="{{ d }}" {% if filters.department == d %}selected{% endif %}>{{ d }}</option>{% endfor %}
+        </select>
+        <select name="semester">
+            <option value="">All Semesters</option>
+            {% for s in range(1, 9) %}<option value="{{ s }}" {% if filters.semester == s|string %}selected{% endif %}>Sem {{ s }}</option>{% endfor %}
+        </select>
+        <select name="section">
+            <option value="">All Sections</option>
+            {% for sec in sections %}<option value="{{ sec }}" {% if filters.section == sec %}selected{% endif %}>{{ sec }}</option>{% endfor %}
+        </select>
+        <button type="submit" class="btn btn-primary btn-sm">Apply</button>
+        <a href="{{ url_for('admin.gradebook') }}" class="btn btn-outline btn-sm">Reset</a>
+    </form>
+</section>
+
+<section class="card section-card">
+    {% if gb.rows and gb.assignments %}
+        <div class="table-wrap">
+            <table class="gradebook-table">
+                <thead>
+                    <tr>
+                        <th class="gb-sticky-col">Student</th>
+                        {% for a in gb.assignments %}
+                        <th title="{{ a.subject_name }}: {{ a.title }}">
+                            <a href="{{ url_for('admin.assignment_detail', assignment_id=a.id) }}" class="table-title-link">{{ a.subject_code }}</a>
+                            <div class="muted small-text">{{ a.title[:16] }}{% if a.title|length > 16 %}&hellip;{% endif %}</div>
+                            <div class="muted small-text tabular-num">/{{ a.max_marks|int }}</div>
+                        </th>
+                        {% endfor %}
+                        <th>Total</th>
+                        <th>%</th>
+                        <th>Grade</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in gb.rows %}
+                    <tr>
+                        <td class="gb-sticky-col">
+                            <a href="{{ url_for('admin.student_detail', student_id=row.student.id) }}" class="table-title-link">{{ row.student.name }}</a>
+                            <div class="muted small-text tabular-num">{{ row.student.usn or row.student.email }}</div>
+                        </td>
+                        {% for c in row.cells %}
+                        <td class="gb-cell gb-{{ c.state }} tabular-num">{{ c.display }}</td>
+                        {% endfor %}
+                        <td class="tabular-num small-text">{% if row.marks_possible > 0 %}{{ row.marks_obtained|round(1) }}/{{ row.marks_possible|round(0)|int }}{% else %}—{% endif %}</td>
+                        <td class="tabular-num"><strong>{{ (row.pct|string + '%') if row.pct is not none else '—' }}</strong></td>
+                        <td><span class="badge {{ 'badge-status-completed' if row.letter_grade in ['O','A+','A','B+','B'] else ('badge-overdue' if row.letter_grade == 'F' else 'badge-eval-assigned') }}">{{ row.letter_grade }}</span></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+                <tfoot>
+                    <tr>
+                        <th class="gb-sticky-col">Class Average</th>
+                        {% for avg in gb.col_averages %}
+                        <th class="tabular-num small-text">{{ avg if avg is not none else '—' }}</th>
+                        {% endfor %}
+                        <th colspan="3" class="muted small-text">Evaluated only</th>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+        <p class="muted small-text" style="margin-top: 10px;">Legend: <strong>Sub*</strong> = Submitted / awaiting evaluation &middot; <strong>Rev</strong> = Returned for revision &middot; <strong>Miss</strong> = Not yet submitted &middot; Amber cells = Graded late submission.</p>
+    {% else %}
+        <p class="empty-state">Publish official assignments and enroll students to populate the gradebook matrix.</p>
+    {% endif %}
+</section>
+{% endblock %}

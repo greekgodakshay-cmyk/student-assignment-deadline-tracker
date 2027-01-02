@@ -239,6 +239,23 @@ def migrate_db(conn: sqlite3.Connection, run_promotion: bool = True) -> None:
                     f"Promoted existing account id={admin_id} to sole ADMIN without altering credentials",
                 )
 
+    # --- V2.2 Hard Mode migration: per-student custom deadlines on assignment_recipients ---
+    all_tables = {
+        r[0]
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    }
+    if "assignment_recipients" in all_tables:
+        ar_cols = _table_columns(conn, "assignment_recipients")
+        if "custom_deadline_date" not in ar_cols:
+            conn.execute("ALTER TABLE assignment_recipients ADD COLUMN custom_deadline_date DATE")
+        if "custom_deadline_time" not in ar_cols:
+            conn.execute("ALTER TABLE assignment_recipients ADD COLUMN custom_deadline_time TEXT")
+        _record_migration(
+            conn,
+            "v2_2_001_hard_mode",
+            "Add per-student custom deadlines and V2.2 rubrics, Q&A, extensions, and savings goals",
+        )
+
 
 def init_db(app: Flask) -> None:
     """Ensure storage folders exist, initialize tables, and apply safe migrations."""

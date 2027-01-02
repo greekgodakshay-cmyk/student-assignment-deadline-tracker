@@ -101,7 +101,7 @@ class Config:
 
     # Single place to rename "Sign In" everywhere in the UI (restart server after editing)
     AUTH_LABEL = "Sign In"
-    APP_VERSION = "2.1.0"
+    APP_VERSION = "3.0.0"
 
     SECRET_KEY = _resolve_secret_key()
     DATABASE_PATH = _resolve_database_path()

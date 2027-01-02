@@ -292,8 +292,10 @@ def get_student_official_summary(db: sqlite3.Connection, student_id: int) -> dic
     rows = db.execute(
         """
         SELECT ar.assignment_id, ar.progress_status,
-               oa.title, oa.deadline_date, oa.deadline_time, oa.max_marks,
-               oa.subject_id, s.name AS subject_name, s.code AS subject_code
+               oa.title,
+               COALESCE(ar.custom_deadline_date, oa.deadline_date) AS deadline_date,
+               COALESCE(ar.custom_deadline_time, oa.deadline_time) AS deadline_time,
+               oa.max_marks, oa.subject_id, s.name AS subject_name, s.code AS subject_code
         FROM assignment_recipients ar
         JOIN official_assignments oa ON oa.id = ar.assignment_id
         JOIN academic_subjects s ON s.id = oa.subject_id
@@ -405,7 +407,9 @@ def get_all_student_official_summaries(
         recipient_rows = db.execute(
             """
             SELECT ar.assignment_id, ar.student_id, ar.progress_status,
-                   oa.deadline_date, oa.deadline_time, oa.max_marks, oa.subject_id
+                   COALESCE(ar.custom_deadline_date, oa.deadline_date) AS deadline_date,
+                   COALESCE(ar.custom_deadline_time, oa.deadline_time) AS deadline_time,
+                   oa.max_marks, oa.subject_id
             FROM assignment_recipients ar
             JOIN official_assignments oa ON oa.id = ar.assignment_id
             JOIN users u ON u.id = ar.student_id AND u.role = 'STUDENT'
@@ -546,6 +550,117 @@ def compute_assignment_score_stats(recipients: list[dict[str, Any]], max_marks: 
     }
 
 
+def compute_student_risk_profile(
+    summary: dict[str, Any],
+    pending_extensions: int = 0,
+) -> dict[str, Any]:
+    """Deterministic, explainable Academic Risk Index (0-100) for early intervention."""
+    total = int(summary.get("total_assigned", 0))
+    if total == 0:
+        return {"score": 0, "tier": "Low", "factors": ["No published assignments allocated yet."]}
+
+    score = 0
+    factors: list[str] = []
+
+    overdue = int(summary.get("overdue", 0))
+    if overdue > 0:
+        pts = min(40, overdue * 18)
+        score += pts
+        factors.append(f"{overdue} overdue assignment(s) (+{pts})")
+
+    completion_pct = float(summary.get("completion_pct", 0.0))
+    if completion_pct < 80:
+        pts = min(30, round((80.0 - completion_pct) * 0.4))
+        if pts > 0:
+            score += pts
+            factors.append(f"Completion rate at {completion_pct}% (+{pts})")
+
+    late_pct = float(summary.get("late_pct", 0.0))
+    if late_pct >= 20:
+        pts = min(15, round(late_pct * 0.2))
+        score += pts
+        factors.append(f"Late submission ratio {late_pct}% (+{pts})")
+
+    avg_marks = summary.get("avg_marks_pct")
+    if avg_marks is not None and float(avg_marks) < 60:
+        pts = min(15, round((60.0 - float(avg_marks)) * 0.35))
+        if pts > 0:
+            score += pts
+            factors.append(f"Average marks {avg_marks}% below 60% (+{pts})")
+
+    rev = int(summary.get("returned_revision", 0))
+    if rev > 0:
+        pts = min(10, rev * 5)
+        score += pts
+        factors.append(f"{rev} returned for revision (+{pts})")
+
+    if pending_extensions > 0:
+        factors.append(f"{pending_extensions} pending extension request(s)")
+
+    score = max(0, min(100, score))
+    if score >= 65:
+        tier = "Critical"
+    elif score >= 40:
+        tier = "High"
+    elif score >= 20:
+        tier = "Moderate"
+    else:
+        tier = "Low"
+    if not factors:
+        factors.append("All coursework on track.")
+    return {"score": score, "tier": tier, "factors": factors}
+
+
+def build_risk_leaderboard(
+    db: sqlite3.Connection,
+    summary_map: Optional[dict[int, dict[str, Any]]] = None,
+) -> list[dict[str, Any]]:
+    """Return active students ranked by Academic Risk Index (highest first)."""
+    if summary_map is None:
+        summary_map = get_all_student_official_summaries(db)
+    ext_counts = {
+        int(r["student_id"]): int(r["cnt"])
+        for r in db.execute(
+            "SELECT student_id, COUNT(*) AS cnt FROM extension_requests WHERE status = 'Pending' GROUP BY student_id"
+        ).fetchall()
+    }
+    rows = db.execute(
+        "SELECT id, name, usn, email, department, semester, section FROM users WHERE role = 'STUDENT' AND is_active = 1"
+    ).fetchall()
+    out = []
+    for r in rows:
+        sid = int(r["id"])
+        sm = summary_map.get(sid, _empty_student_summary())
+        risk = compute_student_risk_profile(sm, pending_extensions=ext_counts.get(sid, 0))
+        out.append({**dict(r), **sm, "risk_score": risk["score"], "risk_tier": risk["tier"], "risk_factors": risk["factors"]})
+    out.sort(key=lambda x: (-x["risk_score"], -x["overdue"], x["name"].lower()))
+    return out
+
+
+def build_budget_goals(db: sqlite3.Connection, user_id: int) -> list[dict[str, Any]]:
+    """Fetch student-only savings goals formatted with exact integer paise."""
+    rows = db.execute(
+        "SELECT * FROM budget_goals WHERE user_id = ? ORDER BY status ASC, id DESC",
+        (user_id,),
+    ).fetchall()
+    items = []
+    for r in rows:
+        target = int(r["target_paise"])
+        saved = int(r["saved_paise"])
+        pct = min(100, round((saved * 100.0) / target)) if target > 0 else 0
+        rem = max(0, target - saved)
+        items.append(
+            {
+                **dict(r),
+                "target_label": format_inr(target),
+                "saved_label": format_inr(saved),
+                "remaining_label": format_inr(rem),
+                "progress_pct": pct,
+            }
+        )
+    return items
+
+
 def build_ics_calendar(events: list[dict[str, Any]], calendar_name: str = "Assignment Tracker Deadlines") -> str:
     """Generate an RFC 5545 compliant iCalendar (.ics) file strictly offline."""
     now_utc = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -611,8 +726,10 @@ def build_mentor_dashboard_data(db: sqlite3.Connection) -> dict[str, Any]:
     recipient_rows = db.execute(
         """
         SELECT ar.assignment_id, ar.student_id, ar.progress_status,
-               oa.title, oa.deadline_date, oa.deadline_time, oa.max_marks,
-               oa.subject_id, s.name AS subject_name, s.code AS subject_code
+               oa.title,
+               COALESCE(ar.custom_deadline_date, oa.deadline_date) AS deadline_date,
+               COALESCE(ar.custom_deadline_time, oa.deadline_time) AS deadline_time,
+               oa.max_marks, oa.subject_id, s.name AS subject_name, s.code AS subject_code
         FROM assignment_recipients ar
         JOIN official_assignments oa ON oa.id = ar.assignment_id
         JOIN academic_subjects s ON s.id = oa.subject_id
@@ -780,6 +897,19 @@ def build_mentor_dashboard_data(db: sqlite3.Connection) -> dict[str, Any]:
                 weekly_trend[idx]["late"] += 1
 
     max_weekly = max((w["submissions"] for w in weekly_trend), default=1) or 1
+    pending_extensions_count = int(
+        db.execute("SELECT COUNT(*) FROM extension_requests WHERE status = 'Pending'").fetchone()[0]
+    )
+    admin_row = db.execute("SELECT id FROM users WHERE role = 'ADMIN' LIMIT 1").fetchone()
+    unread_mentor_messages_count = 0
+    if admin_row is not None:
+        unread_mentor_messages_count = int(
+            db.execute(
+                "SELECT COUNT(*) FROM direct_messages WHERE recipient_id = ? AND is_read = 0",
+                (admin_row["id"],),
+            ).fetchone()[0]
+        )
+    risk_leaderboard = build_risk_leaderboard(db, summary_map=summary_map)
 
     return {
         "cards": {
@@ -798,11 +928,14 @@ def build_mentor_dashboard_data(db: sqlite3.Connection) -> dict[str, Any]:
             "late_pct": late_pct,
             "avg_marks_pct": avg_marks_pct,
             "missing_submissions": overdue_submissions,
+            "pending_extensions": pending_extensions_count,
+            "unread_messages": unread_mentor_messages_count,
         },
         "upcoming_deadlines": upcoming_deadlines,
         "recent_submissions": recent_submissions,
         "subject_overview": subject_overview,
         "attention_students": attention_students[:6],
+        "risk_leaderboard": risk_leaderboard[:10],
         "recent_announcements": recent_announcements,
         "weekly_trend": weekly_trend,
         "max_weekly": max_weekly,

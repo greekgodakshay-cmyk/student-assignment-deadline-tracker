@@ -1,4 +1,4 @@
-# Student Assignment & Deadline Tracker — V2.1 Enterprise
+# Student Assignment & Deadline Tracker — V3.0 Flagship Enterprise
 
 **Enterprise Institutional Academic Management Platform** (100% Local & Offline-Ready)
 
@@ -16,7 +16,15 @@ Built with **Python 3.11**, **Flask 3.1**, **SQLite (WAL Mode)**, **Waitress WSG
   - Teacher-created assignments (Draft/Publish, optional reference material, deadline extension in **IST**, duplicate, archive, CSV export)
   - Submission review queue (download, marks, feedback, return for revision)
   - Targeted announcements, institutional analytics, audit log, mentor profile, and safe legacy record converter
+  - **Command Palette (`Ctrl+K`) & Keyboard Shortcuts (`?`)**: instant role-scoped live search & navigation (100% offline vanilla JS)
+  - **Mentor Gradebook Matrix (`/admin/gradebook`)**: Students × Assignments grid, Indian 10-point CGPA & letter grades, column averages, formula-safe CSV export
+  - **Offline Integrity & Similarity Check (`/admin/assignments/<id>/similarity`)**: exact SHA-256 duplicate detection + 5-word shingle Jaccard overlap for TXT & DOCX
+  - **Student Official Transcript (`/my-transcript`) & Coursework Kanban Board (`/my-assignments/board`)**: printable CGPA transcript, real-data achievement badges, and 4-column workflow board
+  - **Institutional Settings (`/admin/settings`)**: branding, grading pass threshold, late grace window, and site-wide notice banner
   - **System Health & Backup Console (`/admin/system`)**: live DB integrity check, WAL status, runtime request/latency/status metrics, security posture checklist, and one-click verified SQLite hot backups (`sqlite3.backup()`)
+  - **Weighted Grading Rubrics**, **Assignment Q&A** (public + private threads), **Extension Request Queue** (per-student custom deadline overrides), **Two-Way Messaging Inbox (`/admin/messages`)**, and **At-Risk Early Warning Radar**
+  - **Read-Only API v1**: `/api/v1/student/summary` & `/api/v1/admin/overview` (strictly RBAC-scoped) + student **GDPR JSON data export** (`/profile/export-data`)
+  - **Personal Budget Savings Goals, Recurring Monthly Bills & 6-Month Cashflow Trend** (exact integer paise ₹, idempotent logging, student-only)
   - **Bulk Student CSV Import/Export**, **Audit Log Pro** (search/filter/pagination/CSV export), **Submissions Queue Pro** (search/subject filter/CSV export/bulk evaluation), and **Assignment Grading & Timeliness Analytics** (mean/median/min/max/σ & distribution histogram)
   - **Liveness/Readiness Probes**: `/healthz` and `/readyz` JSON endpoints + `X-Request-ID` correlation & `X-Response-Time-Ms` headers
 - **Student Experience (`/dashboard`, `/my-assignments`, `/my-subjects`)**:
@@ -61,7 +69,7 @@ Starts the multi-threaded **Waitress WSGI** server (`serve.py`) at `http://127.0
 ---
 
 ## Documentation
-- [TEST_REPORT.md](TEST_REPORT.md) — Actual verification & test results (74/74 passing)
+- [TEST_REPORT.md](TEST_REPORT.md) — Actual verification & test results (80/80 passing)
 - [CHANGELOG.md](CHANGELOG.md) — Full V1.0 → V2.0 change log
 - [VIVA_GUIDE.md](VIVA_GUIDE.md) — Examiner-ready architecture & viva Q&A
 - [docs/DATABASE_MIGRATION.md](docs/DATABASE_MIGRATION.md) — Safe migration details & backup location

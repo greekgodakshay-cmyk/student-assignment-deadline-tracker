@@ -25,10 +25,12 @@ from time_utils import now_ist_iso, today_ist
 from v2_services import (
     EXPENSE_CATEGORIES,
     INCOME_CATEGORIES,
+    build_budget_goals,
     build_budget_summary,
     paise_to_input,
     parse_rupees_to_paise,
 )
+from v3_services import build_budget_bills, build_budget_six_month_trend
 
 budget_bp = Blueprint("budget", __name__, url_prefix="/budget")
 _MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -73,9 +75,15 @@ def index() -> Any:
         if row is not None:
             edit_tx = {**dict(row), "amount_input": paise_to_input(int(row["amount_paise"]))}
 
+    goals = build_budget_goals(db, uid)
+    bills = build_budget_bills(db, uid, year_month)
+    trend = build_budget_six_month_trend(db, uid, year_month)
     return render_template(
         "student/budget.html",
         summary=summary,
+        goals=goals,
+        bills=bills,
+        trend=trend,
         expense_categories=EXPENSE_CATEGORIES,
         income_categories=INCOME_CATEGORIES,
         all_categories=sorted(set(EXPENSE_CATEGORIES) | set(INCOME_CATEGORIES)),
@@ -232,3 +240,173 @@ def export_csv() -> Any:
         mimetype="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="personal_budget_{year_month}.csv"'},
     )
+
+
+@budget_bp.route("/goals/add", methods=["POST"])
+@student_required
+def add_goal() -> Any:
+    db = database.get_db()
+    uid = int(g.user["id"])
+    title = (request.form.get("title") or "").strip()[:100]
+    if not title:
+        flash("Goal title is required.", "error")
+        return redirect(url_for("budget.index"))
+    err, target_paise = parse_rupees_to_paise(request.form.get("target_amount", ""))
+    if err or target_paise <= 0:
+        flash(err or "Target amount must be greater than zero.", "error")
+        return redirect(url_for("budget.index"))
+    saved_raw = (request.form.get("initial_saved") or "0").strip() or "0"
+    err2, saved_paise = parse_rupees_to_paise(saved_raw)
+    if err2:
+        flash(err2, "error")
+        return redirect(url_for("budget.index"))
+    tdate = (request.form.get("target_date") or "").strip() or None
+    if tdate:
+        try:
+            date.fromisoformat(tdate)
+        except ValueError:
+            flash("Invalid target date.", "error")
+            return redirect(url_for("budget.index"))
+    status = "Completed" if saved_paise >= target_paise else "Active"
+    ts = now_ist_iso()
+    db.execute(
+        """
+        INSERT INTO budget_goals (user_id, title, target_paise, saved_paise, target_date, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (uid, title, target_paise, saved_paise, tdate, status, ts, ts),
+    )
+    db.commit()
+    flash(f"Savings goal '{title}' created.", "success")
+    return redirect(url_for("budget.index"))
+
+
+@budget_bp.route("/goals/<int:goal_id>/adjust", methods=["POST"])
+@student_required
+def adjust_goal(goal_id: int) -> Any:
+    db = database.get_db()
+    uid = int(g.user["id"])
+    row = db.execute("SELECT * FROM budget_goals WHERE id = ? AND user_id = ?", (goal_id, uid)).fetchone()
+    if row is None:
+        abort(403)
+    direction = (request.form.get("direction") or "add").strip()
+    err, delta_paise = parse_rupees_to_paise(request.form.get("amount", ""))
+    if err or delta_paise <= 0:
+        flash(err or "Adjustment amount must be greater than zero.", "error")
+        return redirect(url_for("budget.index"))
+    cur_saved = int(row["saved_paise"])
+    if direction == "withdraw":
+        if delta_paise > cur_saved:
+            flash("Cannot withdraw more than the saved balance.", "error")
+            return redirect(url_for("budget.index"))
+        new_saved = cur_saved - delta_paise
+    else:
+        new_saved = cur_saved + delta_paise
+    new_status = "Completed" if new_saved >= int(row["target_paise"]) else "Active"
+    db.execute(
+        "UPDATE budget_goals SET saved_paise = ?, status = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+        (new_saved, new_status, now_ist_iso(), goal_id, uid),
+    )
+    db.commit()
+    flash("Savings goal updated.", "success")
+    return redirect(url_for("budget.index"))
+
+
+@budget_bp.route("/goals/<int:goal_id>/delete", methods=["POST"])
+@student_required
+def delete_goal(goal_id: int) -> Any:
+    db = database.get_db()
+    uid = int(g.user["id"])
+    row = db.execute("SELECT id FROM budget_goals WHERE id = ? AND user_id = ?", (goal_id, uid)).fetchone()
+    if row is None:
+        abort(403)
+    db.execute("DELETE FROM budget_goals WHERE id = ? AND user_id = ?", (goal_id, uid))
+    db.commit()
+    flash("Savings goal deleted.", "success")
+    return redirect(url_for("budget.index"))
+
+
+@budget_bp.route("/bills/add", methods=["POST"])
+@student_required
+def add_bill() -> Any:
+    """Create a student-only recurring monthly bill (exact integer paise)."""
+    db = database.get_db()
+    uid = int(g.user["id"])
+    title = (request.form.get("title") or "").strip()[:100]
+    category = (request.form.get("category") or "Other").strip()
+    if category not in EXPENSE_CATEGORIES:
+        category = "Other"
+    if not title:
+        flash("Bill title is required.", "error")
+        return redirect(url_for("budget.index"))
+    err, paise = parse_rupees_to_paise(request.form.get("amount", ""))
+    if err or paise <= 0:
+        flash(err or "Amount must be greater than zero.", "error")
+        return redirect(url_for("budget.index"))
+    try:
+        due_day = int(request.form.get("due_day") or "1")
+        if not (1 <= due_day <= 28):
+            raise ValueError
+    except ValueError:
+        flash("Due day must be between 1 and 28.", "error")
+        return redirect(url_for("budget.index"))
+    ts = now_ist_iso()
+    db.execute(
+        """
+        INSERT INTO budget_recurring_bills (user_id, title, category, amount_paise, due_day, is_active, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+        """,
+        (uid, title, category, paise, due_day, ts, ts),
+    )
+    db.commit()
+    flash(f"Recurring bill '{title}' saved.", "success")
+    return redirect(url_for("budget.index"))
+
+
+@budget_bp.route("/bills/<int:bill_id>/log", methods=["POST"])
+@student_required
+def log_bill_for_month(bill_id: int) -> Any:
+    """Idempotently log a recurring bill as an expense for the selected YYYY-MM."""
+    db = database.get_db()
+    uid = int(g.user["id"])
+    ym = _clean_month(request.form.get("year_month", ""))
+    bill = db.execute(
+        "SELECT * FROM budget_recurring_bills WHERE id = ? AND user_id = ? AND is_active = 1",
+        (bill_id, uid),
+    ).fetchone()
+    if bill is None:
+        abort(403)
+    if bill["last_logged_month"] == ym:
+        flash(f"'{bill['title']}' is already logged for {ym}.", "info")
+        return redirect(url_for("budget.index", month=ym))
+
+    tx_date = f"{ym}-{int(bill['due_day']):02d}"
+    ts = now_ist_iso()
+    db.execute(
+        """
+        INSERT INTO financial_transactions (user_id, tx_type, category, amount_paise, tx_date, note, created_at, updated_at)
+        VALUES (?, 'expense', ?, ?, ?, ?, ?, ?)
+        """,
+        (uid, bill["category"], int(bill["amount_paise"]), tx_date, f"Recurring bill: {bill['title']}", ts, ts),
+    )
+    db.execute(
+        "UPDATE budget_recurring_bills SET last_logged_month = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+        (ym, ts, bill_id, uid),
+    )
+    db.commit()
+    flash(f"Logged '{bill['title']}' for {ym}.", "success")
+    return redirect(url_for("budget.index", month=ym))
+
+
+@budget_bp.route("/bills/<int:bill_id>/delete", methods=["POST"])
+@student_required
+def delete_bill(bill_id: int) -> Any:
+    db = database.get_db()
+    uid = int(g.user["id"])
+    row = db.execute("SELECT id FROM budget_recurring_bills WHERE id = ? AND user_id = ?", (bill_id, uid)).fetchone()
+    if row is None:
+        abort(403)
+    db.execute("DELETE FROM budget_recurring_bills WHERE id = ? AND user_id = ?", (bill_id, uid))
+    db.commit()
+    flash("Recurring bill removed.", "success")
+    return redirect(url_for("budget.index"))

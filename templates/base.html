@@ -59,19 +59,24 @@
                 {% if current_user and is_admin_user %}
                     <a href="{{ url_for('admin.dashboard') }}" class="nav-link {% if request.endpoint == 'admin.dashboard' %}active{% endif %}">Dashboard</a>
                     <a href="{{ url_for('admin.students') }}" class="nav-link {% if request.endpoint in ['admin.students', 'admin.student_detail'] %}active{% endif %}">Students</a>
+                    <a href="{{ url_for('admin.gradebook') }}" class="nav-link {% if request.endpoint == 'admin.gradebook' %}active{% endif %}">Gradebook</a>
                     <a href="{{ url_for('admin.subjects') }}" class="nav-link {% if request.endpoint == 'admin.subjects' %}active{% endif %}">Subjects</a>
-                    <a href="{{ url_for('admin.assignments') }}" class="nav-link {% if request.endpoint in ['admin.assignments', 'admin.create_assignment', 'admin.edit_assignment', 'admin.assignment_detail'] %}active{% endif %}">Assignments</a>
+                    <a href="{{ url_for('admin.assignments') }}" class="nav-link {% if request.endpoint in ['admin.assignments', 'admin.create_assignment', 'admin.edit_assignment', 'admin.assignment_detail', 'admin.assignment_similarity'] %}active{% endif %}">Assignments</a>
                     <a href="{{ url_for('admin.submissions') }}" class="nav-link {% if request.endpoint == 'admin.submissions' %}active{% endif %}">Submissions</a>
-                    <a href="{{ url_for('admin.announcements') }}" class="nav-link {% if request.endpoint == 'admin.announcements' %}active{% endif %}">Announcements</a>
                     <a href="{{ url_for('admin.analytics') }}" class="nav-link {% if request.endpoint == 'admin.analytics' %}active{% endif %}">Analytics</a>
                     <div class="nav-dropdown" data-dropdown>
-                        <button type="button" class="nav-link nav-dropdown-toggle {% if request.endpoint in ['admin.audit_logs', 'admin.system_health', 'admin.legacy_records', 'admin.profile', 'student_v2.global_search'] %}active{% endif %}" aria-expanded="false" aria-haspopup="menu" data-dropdown-toggle>
+                        <button type="button" class="nav-link nav-dropdown-toggle {% if request.endpoint in ['admin.announcements', 'admin.audit_logs', 'admin.system_health', 'admin.extension_requests', 'admin.messages', 'admin.settings', 'admin.legacy_records', 'admin.profile', 'student_v2.global_search'] %}active{% endif %}" aria-expanded="false" aria-haspopup="menu" data-dropdown-toggle>
                             More <span class="caret" aria-hidden="true">&#9662;</span>
                         </button>
                         <div class="dropdown-menu" role="menu" data-dropdown-menu>
+                            <a href="{{ url_for('admin.announcements') }}" role="menuitem" class="dropdown-item">Announcements</a>
+                            <a href="{{ url_for('admin.extension_requests') }}" role="menuitem" class="dropdown-item">Extension Requests</a>
+                            <a href="{{ url_for('admin.messages') }}" role="menuitem" class="dropdown-item">Messages Inbox</a>
                             <a href="{{ url_for('student_v2.global_search') }}" role="menuitem" class="dropdown-item">Global Search</a>
+                            <span class="dropdown-sep" role="separator"></span>
                             <a href="{{ url_for('admin.audit_logs') }}" role="menuitem" class="dropdown-item">Audit Log</a>
                             <a href="{{ url_for('admin.system_health') }}" role="menuitem" class="dropdown-item">System Health &amp; Backups</a>
+                            <a href="{{ url_for('admin.settings') }}" role="menuitem" class="dropdown-item">Institutional Settings</a>
                             <a href="{{ url_for('admin.legacy_records') }}" role="menuitem" class="dropdown-item">Legacy Personal Records</a>
                             <span class="dropdown-sep" role="separator"></span>
                             <a href="{{ url_for('admin.profile') }}" role="menuitem" class="dropdown-item">Mentor Profile</a>
@@ -91,6 +96,8 @@
                             More <span class="caret" aria-hidden="true">&#9662;</span>
                         </button>
                         <div class="dropdown-menu" role="menu" data-dropdown-menu>
+                            <a href="{{ url_for('student_v2.assignment_board') }}" role="menuitem" class="dropdown-item">Coursework Board (Kanban)</a>
+                            <a href="{{ url_for('student_v2.my_transcript') }}" role="menuitem" class="dropdown-item">My Transcript &amp; CGPA</a>
                             <a href="{{ url_for('student_v2.official_analytics') }}" role="menuitem" class="dropdown-item">Academic Analytics</a>
                             <a href="{{ url_for('student_v2.global_search') }}" role="menuitem" class="dropdown-item">Global Search</a>
                             <a href="{{ url_for('student_v2.profile') }}" role="menuitem" class="dropdown-item">My Profile</a>
@@ -109,6 +116,9 @@
 
                 {% if current_user %}
                     <span class="nav-divider" aria-hidden="true"></span>
+                    <button type="button" class="cmdk-trigger-btn" data-cmdk-open title="Command Palette (Ctrl+K)" aria-label="Open Command Palette">
+                        <span aria-hidden="true">&#8981;</span><kbd>Ctrl+K</kbd>
+                    </button>
 
                     {% if is_student_user %}
                         <a href="{{ url_for('budget.index') }}" class="wallet-icon-btn {% if request.blueprint == 'budget' %}active{% endif %}" title="Personal Budget" aria-label="Personal Budget">
@@ -175,6 +185,11 @@
     </header>
 
     <main class="container main-content">
+        {% if system_settings and system_settings.notice_banner %}
+            <div class="site-notice-banner" role="status">
+                <strong>{{ system_settings.institution_name }}:</strong> {{ system_settings.notice_banner }}
+            </div>
+        {% endif %}
         {% with messages = get_flashed_messages(with_categories=true) %}
             {% if messages %}
                 <div class="flash-stack" aria-live="polite">
@@ -193,17 +208,46 @@
 
     <footer class="site-footer">
         <div class="container footer-flex">
-            <p>Student Assignment &amp; Deadline Tracker V2.1 Enterprise &middot; 100% Local Institutional Academic Platform (IST)</p>
+            <p>{{ system_settings.institution_name if system_settings else 'Student Assignment & Deadline Tracker' }} &middot; V{{ app_version }} &middot; 100% Local Academic Platform (IST)</p>
             {% if current_user %}
-                <span class="footer-role-tag">{{ 'Mentor / Administrator' if is_admin_user else 'Student Account' }}</span>
+                <span class="footer-role-tag">{{ 'Mentor / Administrator' if is_admin_user else 'Student Account' }} &middot; Press <kbd>?</kbd> for shortcuts</span>
             {% endif %}
         </div>
     </footer>
+
+    {% if current_user %}
+    <div id="cmdk-modal" class="cmdk-overlay" data-search-url="{{ url_for('api_command_search') }}" hidden aria-hidden="true">
+        <div class="cmdk-dialog" role="dialog" aria-modal="true" aria-label="Command Palette">
+            <div class="cmdk-input-wrap">
+                <input id="cmdk-input" type="search" placeholder="Jump to any page, student, or assignment..." autocomplete="off">
+                <button type="button" class="pw-toggle-btn" data-cmdk-close>Esc</button>
+            </div>
+            <div id="cmdk-results" class="cmdk-results" role="listbox"></div>
+        </div>
+    </div>
+
+    <div id="kbd-help-modal" class="cmdk-overlay" hidden aria-hidden="true">
+        <div class="cmdk-dialog cmdk-help" role="dialog" aria-modal="true" aria-label="Keyboard Shortcuts">
+            <div class="section-head">
+                <h2>Keyboard Shortcuts</h2>
+                <button type="button" class="pw-toggle-btn" data-help-close>Esc</button>
+            </div>
+            <ul class="compact-list">
+                <li class="attention-row"><span>Open Command Palette</span><kbd>Ctrl + K</kbd></li>
+                <li class="attention-row"><span>Navigate Palette Results</span><kbd>&uarr; / &darr;</kbd></li>
+                <li class="attention-row"><span>Open Highlighted Item</span><kbd>Enter</kbd></li>
+                <li class="attention-row"><span>Show / Hide This Cheatsheet</span><kbd>?</kbd></li>
+                <li class="attention-row"><span>Close Active Modal</span><kbd>Esc</kbd></li>
+            </ul>
+        </div>
+    </div>
+    {% endif %}
 
     <script src="{{ url_for('static', filename='js/script.js', v='6') }}" defer></script>
     <script src="{{ url_for('static', filename='js/ambient3d.js', v='7') }}" defer></script>
     <script src="{{ url_for('static', filename='js/v2.js', v='2') }}" defer></script>
     <script src="{{ url_for('static', filename='js/auth3d.js', v='1') }}" defer></script>
     <script src="{{ url_for('static', filename='js/interactions3d.js', v='1') }}" defer></script>
+    <script src="{{ url_for('static', filename='js/cmdk.js', v='1') }}" defer></script>
 </body>
 </html>

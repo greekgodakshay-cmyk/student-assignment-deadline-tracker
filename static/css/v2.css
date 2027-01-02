@@ -659,3 +659,257 @@ html.js-ready .reveal-on-scroll:not(.is-revealed) {
         border: 1px solid #bbb !important;
     }
 }
+
+/* V2.2 Hard Mode: Risk Tiers & Inline Rubric Scoring */
+.badge-risk-low { background: var(--success-bg); color: var(--success); border: 1px solid var(--success-border); }
+.badge-risk-moderate { background: var(--gold-soft); color: var(--gold-ink); border: 1px solid rgba(201,164,76,0.4); }
+.badge-risk-high { background: rgba(184,107,39,0.16); color: #9c5212; border: 1px solid rgba(184,107,39,0.4); }
+.badge-risk-critical { background: var(--crimson-bg); color: var(--crimson); border: 1px solid var(--crimson-border); }
+[data-theme="dark"] .badge-risk-high { color: #f1a862; }
+
+.rubric-inline-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 0;
+}
+.rubric-inline-grid label {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+/* =========================================================================
+ * V3.0 Flagship: Command Palette, Gradebook, Kanban, Transcript & Cashflow
+ * ========================================================================= */
+.site-notice-banner {
+    background: var(--gold-soft);
+    border: 1px solid rgba(201, 164, 76, 0.45);
+    border-left: 4px solid var(--gold);
+    border-radius: var(--radius-sm);
+    padding: 10px 14px;
+    margin-bottom: 14px;
+    font-size: 0.9rem;
+}
+
+.cmdk-trigger-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--nav-surface);
+    color: #D4D4D4;
+    border: 1px solid #303030;
+    border-radius: var(--radius-sm);
+    padding: 4px 8px;
+    font-size: 0.78rem;
+    cursor: pointer;
+    transition: border-color 0.16s ease, color 0.16s ease;
+}
+.cmdk-trigger-btn:hover {
+    color: var(--gold);
+    border-color: rgba(201, 164, 76, 0.65);
+}
+kbd {
+    display: inline-block;
+    padding: 1px 5px;
+    font-size: 0.7rem;
+    font-family: inherit;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    background: var(--surface-secondary);
+    color: var(--text-secondary);
+}
+.cmdk-trigger-btn kbd {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.18);
+    color: #E5E5E5;
+}
+
+.cmdk-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    background: rgba(10, 10, 12, 0.66);
+    backdrop-filter: blur(6px);
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding-top: 12vh;
+}
+.cmdk-overlay[hidden] { display: none !important; }
+.cmdk-dialog {
+    width: min(600px, calc(100vw - 24px));
+    background: var(--surface);
+    border: 1px solid rgba(201, 164, 76, 0.45);
+    border-radius: var(--radius);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+    overflow: hidden;
+    padding: 12px;
+}
+.cmdk-input-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 10px;
+}
+.cmdk-input-wrap input {
+    flex: 1;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font-size: 1rem;
+    outline: none;
+}
+.cmdk-results {
+    max-height: 360px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-top: 8px;
+}
+.cmdk-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 10px;
+    border-radius: var(--radius-sm);
+    text-decoration: none;
+    color: var(--text);
+    border: 1px solid transparent;
+}
+.cmdk-item.is-active,
+.cmdk-item:hover {
+    background: var(--gold-soft);
+    border-color: rgba(201, 164, 76, 0.4);
+    text-decoration: none;
+}
+.cmdk-empty {
+    padding: 18px;
+    text-align: center;
+}
+
+/* Gradebook Matrix */
+.gradebook-table th,
+.gradebook-table td {
+    text-align: center;
+    white-space: nowrap;
+}
+.gradebook-table .gb-sticky-col {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: var(--surface);
+    text-align: left;
+    min-width: 170px;
+    border-right: 1px solid var(--border);
+}
+.gb-cell { font-weight: 600; font-size: 0.85rem; }
+.gb-graded { color: var(--success); }
+.gb-late_graded { background: var(--gold-soft); color: var(--gold-ink); }
+.gb-missing { color: var(--crimson); opacity: 0.8; }
+.gb-revision { color: var(--crimson); font-weight: 700; }
+.gb-pending_eval { color: #2B5F8F; }
+.gb-unassigned { color: var(--text-muted); }
+
+/* Official Coursework Kanban Board */
+.kanban-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+    align-items: start;
+}
+@media (max-width: 1100px) {
+    .kanban-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+    .kanban-grid { grid-template-columns: 1fr; }
+}
+.kanban-col {
+    padding: 14px;
+}
+.kanban-col-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+}
+.kanban-col-head h2 {
+    margin: 0;
+    font-size: 0.92rem;
+}
+.kanban-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.kanban-card {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 11px 12px;
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--gold);
+    border-radius: var(--radius-sm);
+    background: var(--surface-secondary);
+    color: var(--text);
+    text-decoration: none;
+    transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+.kanban-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.12);
+    text-decoration: none;
+}
+.kanban-card.is-overdue {
+    border-color: var(--crimson-border);
+}
+.kanban-empty {
+    padding: 14px 4px;
+    text-align: center;
+}
+
+/* Achievements on Transcript */
+.achievement-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 10px;
+}
+.achievement-badge {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid rgba(201, 164, 76, 0.35);
+    border-radius: var(--radius-sm);
+    background: var(--gold-soft);
+}
+.ach-dot {
+    width: 10px;
+    height: 10px;
+    margin-top: 5px;
+    border-radius: 50%;
+    background: var(--gold);
+    flex-shrink: 0;
+}
+
+/* Dual-bar 6-month cashflow chart */
+.dual-bar-stack {
+    width: 100%;
+    max-width: 44px;
+    flex: 1;
+    display: flex;
+    align-items: flex-end;
+    gap: 3px;
+}
+.bar-income {
+    flex: 1;
+    background: var(--success);
+}
+.bar-expense {
+    flex: 1;
+    background: var(--crimson);
+}

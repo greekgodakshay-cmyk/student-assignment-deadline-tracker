@@ -2,6 +2,37 @@
 
 All notable changes to this project are documented here.
 
+## [3.0.0] — Flagship Institutional Platform Edition
+
+### Added
+- **Command Palette (`Ctrl+K` / `Cmd+K`) & Keyboard Shortcuts (`?`)** (`static/js/cmdk.js`, `GET /api/v1/command-search`): Role-scoped live instant jump/search across pages, actions, students, and assignments (zero external libraries, LIKE-escaped, strictly RBAC-isolated).
+- **Mentor Gradebook Matrix** (`/admin/gradebook`, `/admin/gradebook/export-csv`): Spreadsheet-style Students × Published Assignments grid with color-coded graded/late/missing/revision cells, column averages, percentage, Indian 10-point grade points, letter grades (`O`, `A+`, `A`, `B+`, `B`, `C`, `P`, `F`), filters, and formula-safe CSV export.
+- **Official Student Academic Transcript & Achievement Milestones** (`/my-transcript`): Printable transcript showing enrolled subjects, weighted totals, 10-point CGPA, letter grades, on-time rate, and real-data achievement badges (*First Launch*, *Consistent Scholar*, *Zero-Overdue Guard*, *Punctuality Pro*, *High Distinction*, *Subject Master*).
+- **Offline Submission Integrity & Similarity Engine** (`/admin/assignments/<id>/similarity`): 100% offline exact SHA-256 duplicate detection and 5-word shingle Jaccard overlap across `.txt` and `.docx` submissions with XML entity-expansion protection.
+- **Official Coursework Kanban Board** (`/my-assignments/board`): Visual 4-column workflow view (`Assigned`, `In Progress`, `Submitted / Review`, `Evaluated / Revision`) respecting individual deadline overrides.
+- **Personal Budget Pro — Recurring Monthly Bills & 6-Month Cashflow Trend** (`budget_recurring_bills`): Student-only recurring bills in exact integer paise (₹) with idempotent one-click monthly logging and dual-bar income/expense 6-month trend chart.
+- **Institutional Branding & Policy Settings** (`/admin/settings`, `system_settings`): Institution name, department, academic year, pass percentage threshold, late grace window, and site-wide notice banner (audit logged).
+- **V3.0 Flagship Test Suite** (`tests/test_v3_flagship.py`).
+
+## [2.2.0] — Hard Mode Enterprise Edition (Rubrics, Q&A, Extensions, Risk Engine, Goals & API v1)
+
+### Added
+- **Weighted Grading Rubrics & Auto-Sum Scoring** (`assignment_rubrics`, `submission_rubric_scores`): Criterion-level rubric builder on assignments, auto-summed server-side scoring clamped per criterion, student criterion breakdown view, and breakdown on printable submission receipts.
+- **Assignment Q&A & Private/Class Threaded Comments** (`assignment_comments`): Students can ask public class questions or strictly isolated private questions to the mentor; mentors can pin clarifications, reply privately, or delete comments with notifications and audit logs.
+- **Two-Way Academic Messaging** (`/admin/messages`, `POST /announcements/reply`): Full student ↔ mentor reply threads with unread counts and notifications.
+- **Deadline Extension Requests with Per-Student Custom Deadlines** (`extension_requests`, `assignment_recipients.custom_deadline_date/time`): Students request extensions with justification (1 pending request max per assignment); approving applies an individual override without shifting the rest of the class. Lateness, countdowns, and analytics honor effective deadlines.
+- **At-Risk Early Warning Engine & Radar** (`compute_student_risk_profile`, `build_risk_leaderboard`): Deterministic 0–100 Academic Risk Index (`Low`/`Moderate`/`High`/`Critical`) with explainable factors on Mentor Analytics and Student Profile pages.
+- **Personal Budget Savings Goals** (`budget_goals`): Student-only savings goals in exact integer paise (₹) with progress bars, top-up/withdraw overdraft guard, and Mentor/IDOR `403` isolation.
+- **GDPR / Data Portability Export** (`GET /profile/export-data`): Owner-scoped JSON export excluding password hashes and `session_version`.
+- **Read-Only API v1** (`/api/v1/student/summary`, `/api/v1/admin/overview`): Session-authenticated, strictly RBAC-scoped JSON endpoints.
+- **Hard Mode Attack & Feature Test Suite** (`tests/test_hard_mode.py`).
+
+### Security Hardening
+- Blocked PDF `/Launch` exploit actions (`rb"/S\s*/Launch\b|/Launch\s*(/|<<|\()"`) in `validate_document_upload()`.
+- Added `Cross-Origin-Resource-Policy: same-origin` and `X-Permitted-Cross-Domain-Policies: none` headers.
+- Logged `login_failed` and `login_locked` events to `audit_logs` (never logging plaintext passwords).
+- Added idempotent migration `v2_2_001_hard_mode` preserving all existing records.
+
 ## [2.1.0] — Enterprise Operations, Security Hardening & Batch Analytics Upgrade
 
 ### Added

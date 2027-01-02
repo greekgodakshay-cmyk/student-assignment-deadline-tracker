@@ -22,6 +22,15 @@
     <div class="stat-card stat-total"><span class="stat-label">Completion</span><strong class="stat-value tabular-num">{{ summary.completion_pct }}%</strong></div>
 </section>
 
+<section class="card section-card">
+    <div class="section-head">
+        <h2>Academic Risk Profile</h2>
+        <span class="badge badge-risk-{{ risk_profile.tier|lower }}">{{ risk_profile.tier }} Risk &middot; {{ risk_profile.score }}/100</span>
+    </div>
+    <div class="progress-track" style="margin-bottom: 10px;"><div class="progress-fill" style="width: {{ risk_profile.score }}%;"></div></div>
+    <p class="muted small-text">{{ risk_profile.factors | join(' · ') }}</p>
+</section>
+
 <div class="dashboard-split">
     <section class="card section-card">
         <div class="section-head"><h2>Subject Enrollments</h2></div>

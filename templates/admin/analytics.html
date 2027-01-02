@@ -57,4 +57,35 @@
         {% endif %}
     </section>
 </div>
+
+<section class="card section-card">
+    <div class="section-head">
+        <div>
+            <h2>At-Risk Early Warning Radar</h2>
+            <p class="muted small-text">Explainable Academic Risk Index (0&ndash;100) based on overdue tasks, completion gaps, late submissions, marks, and revision loops.</p>
+        </div>
+        <a href="{{ url_for('admin.extension_requests', status='Pending') }}" class="btn btn-outline btn-sm">Pending Extensions ({{ data.cards.pending_extensions }})</a>
+    </div>
+    {% if data.risk_leaderboard %}
+        <div class="table-wrap">
+            <table>
+                <thead><tr><th>Student</th><th>Risk Index</th><th>Tier</th><th>Overdue</th><th>Completion</th><th>Primary Factors</th></tr></thead>
+                <tbody>
+                    {% for r in data.risk_leaderboard %}
+                    <tr>
+                        <td><a href="{{ url_for('admin.student_detail', student_id=r.id) }}" class="table-title-link">{{ r.name }}</a><div class="muted small-text">{{ r.usn or r.email }}</div></td>
+                        <td class="tabular-num"><strong>{{ r.risk_score }}</strong> / 100</td>
+                        <td><span class="badge badge-risk-{{ r.risk_tier|lower }}">{{ r.risk_tier }}</span></td>
+                        <td class="tabular-num">{{ r.overdue }}</td>
+                        <td class="tabular-num">{{ r.completion_pct }}%</td>
+                        <td class="small-text muted">{{ r.risk_factors | join(' · ') }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="empty-state">No active students enrolled yet.</p>
+    {% endif %}
+</section>
 {% endblock %}

@@ -6,7 +6,7 @@
     <div>
         <nav class="breadcrumbs"><a href="{{ url_for('dashboard') }}">Dashboard</a> / <a href="{{ url_for('student_v2.my_assignments') }}">My Assignments</a> / {{ assignment.title }}</nav>
         <h1>{{ assignment.title }}</h1>
-        <p class="muted">{{ assignment.subject_name }} ({{ assignment.subject_code }}) &middot; Deadline: <strong>{{ assignment.deadline_date }} {{ assignment.deadline_time }} IST</strong> &middot; <span class="{{ 'overdue-text' if is_overdue else '' }}">{{ countdown }}</span> &middot; Max Marks: {{ assignment.max_marks }}</p>
+        <p class="muted">{{ assignment.subject_name }} ({{ assignment.subject_code }}) &middot; Deadline: <strong>{{ effective_deadline_date }} {{ effective_deadline_time }} IST</strong>{% if has_extension %} <span class="badge badge-eval-under-review">Extended</span>{% endif %} &middot; <span class="{{ 'overdue-text' if is_overdue else '' }}">{{ countdown }}</span> &middot; Max Marks: {{ assignment.max_marks }}</p>
     </div>
     <div class="page-actions">
         <a href="{{ url_for('student_v2.export_single_assignment_ics', assignment_id=assignment.id) }}" class="btn btn-outline btn-sm">Add to Calendar (.ics)</a>
@@ -121,4 +121,86 @@
         <p class="empty-state">No submissions uploaded yet.</p>
     {% endif %}
 </section>
+
+{% if rubrics %}
+<section class="card section-card">
+    <h2>Grading Rubric &amp; Criterion Breakdown</h2>
+    <div class="table-wrap">
+        <table>
+            <thead><tr><th>Criterion</th><th>Guideline</th><th>Score</th></tr></thead>
+            <tbody>
+                {% for rb in rubrics %}
+                {% set sc = rubric_scores.get(rb.id) %}
+                <tr>
+                    <td><strong>{{ rb.criterion_name }}</strong></td>
+                    <td class="muted small-text">{{ rb.description or '—' }}</td>
+                    <td class="tabular-num">{% if sc %}<strong>{{ sc.score }}</strong> / {{ rb.max_points }}{% if sc.comment %}<div class="muted small-text">{{ sc.comment }}</div>{% endif %}{% else %}— / {{ rb.max_points }}{% endif %}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endif %}
+
+<div class="dashboard-split">
+    <section class="card section-card">
+        <h2>Questions &amp; Clarifications</h2>
+        {% if comments %}
+            <div class="announcement-list">
+                {% for c in comments %}
+                <article class="announcement-item {% if c.is_pinned %}is-pinned{% endif %}">
+                    <div class="small-text">
+                        <strong>{{ c.author_name }}</strong> <span class="subject-code-tag">{{ c.author_role }}</span>
+                        {% if c.is_private %}<span class="badge badge-eval-under-review">Private</span>{% endif %}
+                        {% if c.is_pinned %}<span class="badge badge-priority-medium">Pinned</span>{% endif %}
+                        <span class="muted">&middot; {{ c.created_at }}</span>
+                    </div>
+                    <p>{{ c.body }}</p>
+                </article>
+                {% endfor %}
+            </div>
+        {% else %}
+            <p class="muted small-text">Have a question? Ask the mentor publicly or privately below.</p>
+        {% endif %}
+        <hr class="soft-divider">
+        <form action="{{ url_for('student_v2.post_comment', assignment_id=assignment.id) }}" method="post" class="stack-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <textarea name="body" rows="2" placeholder="Ask a question about this assignment..." required maxlength="2000"></textarea>
+            <div class="filter-bar">
+                <label class="check-row"><input type="checkbox" name="is_private" value="1"> Private (visible only to Mentor)</label>
+                <button type="submit" class="btn btn-primary btn-sm">Ask Question</button>
+            </div>
+        </form>
+    </section>
+
+    <section class="card section-card">
+        <h2>Request Deadline Extension</h2>
+        <form action="{{ url_for('student_v2.request_extension', assignment_id=assignment.id) }}" method="post" class="stack-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="form-grid-2">
+                <input type="date" name="requested_date" value="{{ effective_deadline_date }}" required>
+                <input type="time" name="requested_time" value="{{ effective_deadline_time }}" required>
+            </div>
+            <textarea name="reason" rows="2" minlength="8" maxlength="1000" placeholder="Explain briefly why you need an extension..." required></textarea>
+            <button type="submit" class="btn btn-outline btn-sm">Submit Extension Request</button>
+        </form>
+        {% if ext_requests %}
+            <hr class="soft-divider">
+            <h3 class="mini-head">Your Extension Requests</h3>
+            <ul class="compact-list">
+                {% for er in ext_requests %}
+                <li class="attention-row">
+                    <div>
+                        <span class="badge {{ 'badge-status-completed' if er.status == 'Approved' else ('badge-overdue' if er.status == 'Rejected' else 'badge-eval-submitted') }}">{{ er.status }}</span>
+                        <span class="small-text tabular-num">Req: {{ er.requested_date }} {{ er.requested_time }}</span>
+                        {% if er.granted_date %}<div class="small-text"><strong>Granted:</strong> {{ er.granted_date }} {{ er.granted_time }} IST</div>{% endif %}
+                        {% if er.mentor_note %}<div class="muted small-text">{{ er.mentor_note }}</div>{% endif %}
+                    </div>
+                </li>
+                {% endfor %}
+            </ul>
+        {% endif %}
+    </section>
+</div>
 {% endblock %}

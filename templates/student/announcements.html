@@ -47,6 +47,14 @@
         {% else %}
             <p class="empty-state">No private messages from your mentor yet.</p>
         {% endif %}
+        <hr class="soft-divider">
+        <h3 class="mini-head">Message Your Mentor</h3>
+        <form action="{{ url_for('student_v2.reply_to_mentor') }}" method="post" class="stack-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="text" name="subject" placeholder="Subject (e.g., Clarification on Lab 2)" required maxlength="160">
+            <textarea name="body" rows="2" placeholder="Write a private academic message to your mentor..." required maxlength="2000"></textarea>
+            <button type="submit" class="btn btn-primary btn-sm">Send Message</button>
+        </form>
     </section>
 </div>
 {% endblock %}

@@ -328,6 +328,9 @@ def validate_document_upload(
     if ext == "pdf":
         if not file_bytes.lstrip()[:5].startswith(b"%PDF-"):
             return False, ext, "Invalid PDF file signature. Please upload a genuine PDF document."
+        # Block PDF local-command launch exploit actions (/Launch)
+        if re.search(rb"/S\s*/Launch\b|/Launch\s*(/|<<|\()", file_bytes):
+            return False, ext, "PDF contains prohibited /Launch action content and was rejected."
         return True, ext, ""
 
     if ext == "txt":
@@ -449,6 +452,8 @@ def apply_security_headers(response: Any, is_sensitive: bool = False) -> Any:
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "same-origin")
     response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+    response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
     response.headers.setdefault(
         "Permissions-Policy",
         "geolocation=(), microphone=(), camera=(), payment=(), usb=()",

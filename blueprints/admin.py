@@ -57,6 +57,7 @@ from v2_services import (
     _empty_student_summary,
     build_mentor_dashboard_data,
     compute_assignment_score_stats,
+    compute_student_risk_profile,
     create_notification,
     distribute_official_assignment,
     enroll_students,
@@ -64,6 +65,12 @@ from v2_services import (
     get_latest_submission_map,
     get_student_official_summary,
     log_audit,
+)
+from v3_services import (
+    build_gradebook_matrix,
+    build_similarity_report,
+    get_system_settings,
+    update_system_settings,
 )
 
 _BACKUP_NAME_RE = re.compile(r"^assignments_[A-Za-z0-9_-]{1,24}_\d{8}_\d{6}_\d{6}\.db$")
@@ -448,6 +455,13 @@ def student_detail(student_id: int) -> Any:
         abort(404)
 
     summary = get_student_official_summary(db, student_id)
+    pending_ext = int(
+        db.execute(
+            "SELECT COUNT(*) FROM extension_requests WHERE student_id = ? AND status = 'Pending'",
+            (student_id,),
+        ).fetchone()[0]
+    )
+    risk_profile = compute_student_risk_profile(summary, pending_extensions=pending_ext)
     enrollments = db.execute(
         """
         SELECT se.*, s.name, s.code, s.color, s.semester, s.department
@@ -540,6 +554,7 @@ def student_detail(student_id: int) -> Any:
         "admin/student_detail.html",
         student=student,
         summary=summary,
+        risk_profile=risk_profile,
         enrollments=enrollments,
         available_subjects=available_subjects,
         history=history,
@@ -1203,37 +1218,228 @@ def assignment_detail(assignment_id: int) -> Any:
 
     recipients = db.execute(
         """
-        SELECT ar.*, u.name, u.usn, u.email, u.department, u.semester, u.section
+        SELECT ar.*, u.name, u.usn, u.email, u.department, u.semester, u.section,
+               COALESCE(ar.custom_deadline_date, ?) AS effective_deadline_date,
+               COALESCE(ar.custom_deadline_time, ?) AS effective_deadline_time
         FROM assignment_recipients ar
         JOIN users u ON u.id = ar.student_id
         WHERE ar.assignment_id = ?
         ORDER BY LOWER(u.name) ASC
         """,
-        (assignment_id,),
+        (asg["deadline_date"], asg["deadline_time"], assignment_id),
     ).fetchall()
 
+    rubrics = db.execute(
+        "SELECT * FROM assignment_rubrics WHERE assignment_id = ? ORDER BY sort_order ASC, id ASC",
+        (assignment_id,),
+    ).fetchall()
+    rubric_total = round(sum(float(rb["max_points"]) for rb in rubrics), 2)
+
     latest_map = get_latest_submission_map(db, assignment_id=assignment_id)
+    rubric_scores_map: dict[int, dict[int, Any]] = {}
+    sub_ids = [int(s["id"]) for s in latest_map.values()]
+    if sub_ids:
+        placeholders = ",".join("?" for _ in sub_ids)
+        for sr in db.execute(
+            f"SELECT * FROM submission_rubric_scores WHERE submission_id IN ({placeholders})",
+            sub_ids,
+        ).fetchall():
+            rubric_scores_map.setdefault(int(sr["submission_id"]), {})[int(sr["rubric_id"])] = sr
+
     ref_now = now_ist()
     rows = []
     for r in recipients:
         sub = latest_map.get((assignment_id, int(r["student_id"])))
-        past_dl = is_past_deadline(asg["deadline_date"], asg["deadline_time"], reference=ref_now)
+        past_dl = is_past_deadline(r["effective_deadline_date"], r["effective_deadline_time"], reference=ref_now)
         rows.append(
             {
                 **dict(r),
                 "submission": sub,
+                "rubric_scores": rubric_scores_map.get(int(sub["id"]), {}) if sub else {},
                 "is_overdue": past_dl and (sub is None or sub["evaluation_status"] == "Returned for Revision"),
             }
         )
+
+    comments = db.execute(
+        """
+        SELECT c.*, u.name AS author_name, pu.name AS private_student_name
+        FROM assignment_comments c
+        JOIN users u ON u.id = c.author_id
+        LEFT JOIN users pu ON pu.id = c.private_student_id
+        WHERE c.assignment_id = ?
+        ORDER BY c.is_pinned DESC, c.created_at ASC, c.id ASC
+        """,
+        (assignment_id,),
+    ).fetchall()
 
     score_stats = compute_assignment_score_stats(rows, float(asg["max_marks"]))
     return render_template(
         "admin/assignment_detail.html",
         assignment=asg,
         recipients=rows,
+        rubrics=rubrics,
+        rubric_total=rubric_total,
+        comments=comments,
         score_stats=score_stats,
         format_file_size=format_file_size,
     )
+
+
+@admin_bp.route("/assignments/<int:assignment_id>/rubric/add", methods=["POST"])
+@admin_required
+def add_rubric_criterion(assignment_id: int) -> Any:
+    db = database.get_db()
+    asg = db.execute("SELECT id, title FROM official_assignments WHERE id = ?", (assignment_id,)).fetchone()
+    if asg is None:
+        abort(404)
+    name = (request.form.get("criterion_name") or "").strip()[:120]
+    desc = (request.form.get("description") or "").strip()[:400]
+    try:
+        pts = float(request.form.get("max_points") or "0")
+        if pts <= 0 or pts > 1000:
+            raise ValueError
+    except ValueError:
+        flash("Criterion points must be between 0.5 and 1000.", "error")
+        return redirect(url_for("admin.assignment_detail", assignment_id=assignment_id))
+    if not name:
+        flash("Criterion name is required.", "error")
+        return redirect(url_for("admin.assignment_detail", assignment_id=assignment_id))
+
+    order_row = db.execute(
+        "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM assignment_rubrics WHERE assignment_id = ?",
+        (assignment_id,),
+    ).fetchone()
+    db.execute(
+        """
+        INSERT INTO assignment_rubrics (assignment_id, criterion_name, description, max_points, sort_order, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (assignment_id, name, desc or None, pts, int(order_row[0]), now_ist_iso()),
+    )
+    log_audit(
+        db, g.user["id"], "ADMIN", "rubric_criterion_added", "official_assignment",
+        f"Added rubric criterion '{name}' ({pts} pts) to assignment id={assignment_id}.",
+        assignment_id, request.remote_addr,
+    )
+    db.commit()
+    flash(f"Rubric criterion '{name}' added.", "success")
+    return redirect(url_for("admin.assignment_detail", assignment_id=assignment_id))
+
+
+@admin_bp.route("/assignments/<int:assignment_id>/rubric/<int:rubric_id>/delete", methods=["POST"])
+@admin_required
+def delete_rubric_criterion(assignment_id: int, rubric_id: int) -> Any:
+    db = database.get_db()
+    row = db.execute(
+        "SELECT id, criterion_name FROM assignment_rubrics WHERE id = ? AND assignment_id = ?",
+        (rubric_id, assignment_id),
+    ).fetchone()
+    if row is None:
+        abort(404)
+    db.execute("DELETE FROM assignment_rubrics WHERE id = ? AND assignment_id = ?", (rubric_id, assignment_id))
+    log_audit(
+        db, g.user["id"], "ADMIN", "rubric_criterion_deleted", "official_assignment",
+        f"Deleted rubric criterion '{row['criterion_name']}' from assignment id={assignment_id}.",
+        assignment_id, request.remote_addr,
+    )
+    db.commit()
+    flash("Rubric criterion removed.", "success")
+    return redirect(url_for("admin.assignment_detail", assignment_id=assignment_id))
+
+
+@admin_bp.route("/assignments/<int:assignment_id>/comments", methods=["POST"])
+@admin_required
+def post_assignment_comment(assignment_id: int) -> Any:
+    db = database.get_db()
+    asg = db.execute("SELECT id, title FROM official_assignments WHERE id = ?", (assignment_id,)).fetchone()
+    if asg is None:
+        abort(404)
+    body = (request.form.get("body") or "").strip()[:2000]
+    if not body:
+        flash("Comment message cannot be empty.", "error")
+        return redirect(url_for("admin.assignment_detail", assignment_id=assignment_id))
+    is_pinned = 1 if request.form.get("is_pinned") == "1" else 0
+    priv_raw = (request.form.get("private_student_id") or "").strip()
+    is_private = 0
+    private_student_id: Optional[int] = None
+    if priv_raw.isdigit():
+        stu = db.execute("SELECT id FROM users WHERE id = ? AND role = 'STUDENT'", (int(priv_raw),)).fetchone()
+        if stu is not None:
+            is_private = 1
+            private_student_id = int(stu["id"])
+
+    cur = db.execute(
+        """
+        INSERT INTO assignment_comments
+            (assignment_id, author_id, author_role, body, is_private, private_student_id, is_pinned, created_at)
+        VALUES (?, ?, 'ADMIN', ?, ?, ?, ?, ?)
+        """,
+        (assignment_id, g.user["id"], body, is_private, private_student_id, is_pinned, now_ist_iso()),
+    )
+    if is_private and private_student_id:
+        create_notification(
+            db, private_student_id, "message",
+            f"Mentor Reply: {asg['title']}",
+            body[:180],
+            dedupe_key=f"qa:{cur.lastrowid}:{private_student_id}",
+            link_url=f"/my-assignments/{assignment_id}",
+        )
+    else:
+        for r in db.execute("SELECT student_id FROM assignment_recipients WHERE assignment_id = ?", (assignment_id,)).fetchall():
+            create_notification(
+                db, int(r["student_id"]), "announcement",
+                f"Mentor Note on {asg['title']}",
+                body[:180],
+                dedupe_key=f"qa:{cur.lastrowid}:{r['student_id']}",
+                link_url=f"/my-assignments/{assignment_id}",
+            )
+    log_audit(
+        db, g.user["id"], "ADMIN", "assignment_comment_posted", "official_assignment",
+        f"Posted {'private' if is_private else 'class'} comment on assignment id={assignment_id}.",
+        int(cur.lastrowid), request.remote_addr,
+    )
+    db.commit()
+    flash("Comment posted.", "success")
+    return redirect(url_for("admin.assignment_detail", assignment_id=assignment_id))
+
+
+@admin_bp.route("/assignments/<int:assignment_id>/comments/<int:comment_id>/pin", methods=["POST"])
+@admin_required
+def toggle_pin_comment(assignment_id: int, comment_id: int) -> Any:
+    db = database.get_db()
+    row = db.execute(
+        "SELECT id, is_pinned FROM assignment_comments WHERE id = ? AND assignment_id = ?",
+        (comment_id, assignment_id),
+    ).fetchone()
+    if row is None:
+        abort(404)
+    db.execute(
+        "UPDATE assignment_comments SET is_pinned = ? WHERE id = ?",
+        (0 if row["is_pinned"] else 1, comment_id),
+    )
+    db.commit()
+    return redirect(url_for("admin.assignment_detail", assignment_id=assignment_id))
+
+
+@admin_bp.route("/assignments/<int:assignment_id>/comments/<int:comment_id>/delete", methods=["POST"])
+@admin_required
+def delete_assignment_comment(assignment_id: int, comment_id: int) -> Any:
+    db = database.get_db()
+    row = db.execute(
+        "SELECT id FROM assignment_comments WHERE id = ? AND assignment_id = ?",
+        (comment_id, assignment_id),
+    ).fetchone()
+    if row is None:
+        abort(404)
+    db.execute("DELETE FROM assignment_comments WHERE id = ?", (comment_id,))
+    log_audit(
+        db, g.user["id"], "ADMIN", "assignment_comment_deleted", "official_assignment",
+        f"Deleted comment id={comment_id} on assignment id={assignment_id}.",
+        comment_id, request.remote_addr,
+    )
+    db.commit()
+    flash("Comment removed.", "success")
+    return redirect(url_for("admin.assignment_detail", assignment_id=assignment_id))
 
 
 @admin_bp.route("/assignments/<int:assignment_id>/publish", methods=["POST"])
@@ -1649,7 +1855,29 @@ def evaluate_submission(submission_id: int) -> Any:
     marks_raw = (request.form.get("marks") or "").strip()
     feedback = (request.form.get("feedback") or "").strip()
     marks_val: Optional[float] = None
-    if eval_status == "Evaluated":
+    rubrics = db.execute(
+        "SELECT id, max_points FROM assignment_rubrics WHERE assignment_id = ? ORDER BY sort_order ASC, id ASC",
+        (sub["assignment_id"],),
+    ).fetchall()
+    rubric_entries: list[tuple[int, float, Optional[str]]] = []
+    if rubrics:
+        for rb in rubrics:
+            raw_sc = (request.form.get(f"rubric_score_{rb['id']}") or "").strip()
+            if raw_sc != "":
+                try:
+                    sc = float(raw_sc)
+                    if sc < 0 or sc > float(rb["max_points"]):
+                        flash(f"Rubric score must be between 0 and {rb['max_points']}.", "error")
+                        return redirect(validate_internal_redirect(request.form.get("next_url", ""), "/admin/") or url_for("admin.submissions"))
+                    rnote = (request.form.get(f"rubric_note_{rb['id']}") or "").strip()[:300] or None
+                    rubric_entries.append((int(rb["id"]), sc, rnote))
+                except ValueError:
+                    flash("Rubric scores must be valid numbers.", "error")
+                    return redirect(validate_internal_redirect(request.form.get("next_url", ""), "/admin/") or url_for("admin.submissions"))
+
+    if rubric_entries:
+        marks_val = round(min(float(sub["max_marks"]), sum(sc for _, sc, _ in rubric_entries)), 2)
+    elif eval_status == "Evaluated":
         try:
             marks_val = float(marks_raw)
             if marks_val < 0 or marks_val > float(sub["max_marks"]):
@@ -1666,6 +1894,16 @@ def evaluate_submission(submission_id: int) -> Any:
             marks_val = None
 
     ts = now_ist_iso()
+    for rb_id, sc, rnote in rubric_entries:
+        db.execute(
+            """
+            INSERT INTO submission_rubric_scores (submission_id, rubric_id, score, comment, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(submission_id, rubric_id) DO UPDATE SET
+                score = excluded.score, comment = excluded.comment, updated_at = excluded.updated_at
+            """,
+            (submission_id, rb_id, sc, rnote, ts),
+        )
     db.execute(
         """
         UPDATE submissions
@@ -2087,6 +2325,288 @@ def profile() -> Any:
         (g.user["id"],),
     ).fetchone()
     return render_template("admin/profile.html", profile=user)
+
+
+@admin_bp.route("/extensions")
+@admin_required
+def extension_requests() -> Any:
+    """Mentor queue for reviewing student deadline extension requests."""
+    db = database.get_db()
+    status_filter = (request.args.get("status") or "All").strip()
+    clauses = []
+    params: list[Any] = []
+    if status_filter in ("Pending", "Approved", "Rejected"):
+        clauses.append("er.status = ?")
+        params.append(status_filter)
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    rows = db.execute(
+        f"""
+        SELECT er.*, u.name AS student_name, u.usn AS student_usn, u.email AS student_email,
+               oa.title AS assignment_title, oa.deadline_date AS orig_deadline_date, oa.deadline_time AS orig_deadline_time,
+               s.name AS subject_name, s.code AS subject_code
+        FROM extension_requests er
+        JOIN users u ON u.id = er.student_id
+        JOIN official_assignments oa ON oa.id = er.assignment_id
+        JOIN academic_subjects s ON s.id = oa.subject_id
+        {where}
+        ORDER BY CASE er.status WHEN 'Pending' THEN 1 WHEN 'Approved' THEN 2 ELSE 3 END, er.created_at DESC
+        """,
+        params,
+    ).fetchall()
+    return render_template("admin/extensions.html", requests=rows, status_filter=status_filter)
+
+
+@admin_bp.route("/extensions/<int:req_id>/decide", methods=["POST"])
+@admin_required
+def decide_extension(req_id: int) -> Any:
+    db = database.get_db()
+    req = db.execute(
+        """
+        SELECT er.*, oa.title AS assignment_title
+        FROM extension_requests er JOIN official_assignments oa ON oa.id = er.assignment_id
+        WHERE er.id = ?
+        """,
+        (req_id,),
+    ).fetchone()
+    if req is None:
+        abort(404)
+    decision = (request.form.get("decision") or "").strip()
+    if decision not in ("Approved", "Rejected"):
+        flash("Invalid decision.", "error")
+        return redirect(url_for("admin.extension_requests"))
+    mentor_note = (request.form.get("mentor_note") or "").strip()[:500]
+    ts = now_ist_iso()
+
+    granted_date: Optional[str] = None
+    granted_time: Optional[str] = None
+    if decision == "Approved":
+        granted_date = (request.form.get("granted_date") or req["requested_date"]).strip()
+        granted_time = (request.form.get("granted_time") or req["requested_time"] or "23:59").strip()[:5]
+        try:
+            date.fromisoformat(granted_date)
+        except ValueError:
+            flash("Granted deadline date must be YYYY-MM-DD.", "error")
+            return redirect(url_for("admin.extension_requests"))
+        # Apply per-student custom deadline (does NOT shift the whole class!)
+        db.execute(
+            """
+            UPDATE assignment_recipients
+            SET custom_deadline_date = ?, custom_deadline_time = ?, updated_at = ?
+            WHERE assignment_id = ? AND student_id = ?
+            """,
+            (granted_date, granted_time, ts, req["assignment_id"], req["student_id"]),
+        )
+        notif_msg = f"Approved! Your personal deadline is now {granted_date} at {granted_time} IST."
+        if mentor_note:
+            notif_msg += f" Note: {mentor_note}"
+    else:
+        notif_msg = mentor_note or "Your deadline extension request was not approved."
+
+    db.execute(
+        """
+        UPDATE extension_requests
+        SET status = ?, granted_date = ?, granted_time = ?, mentor_note = ?,
+            reviewed_by = ?, reviewed_at = ?
+        WHERE id = ?
+        """,
+        (decision, granted_date, granted_time, mentor_note or None, g.user["id"], ts, req_id),
+    )
+    create_notification(
+        db, int(req["student_id"]), "deadline_extended" if decision == "Approved" else "message",
+        f"Extension {decision}: {req['assignment_title']}",
+        notif_msg[:300],
+        dedupe_key=f"ext_dec:{req_id}:{decision}:{ts}",
+        link_url=f"/my-assignments/{req['assignment_id']}",
+    )
+    log_audit(
+        db, g.user["id"], "ADMIN", f"extension_{decision.lower()}", "extension_request",
+        f"{decision} extension request id={req_id} for assignment id={req['assignment_id']}.",
+        req_id, request.remote_addr,
+    )
+    db.commit()
+    flash(f"Extension request {decision.lower()}.", "success")
+    return redirect(url_for("admin.extension_requests"))
+
+
+@admin_bp.route("/messages")
+@admin_required
+def messages() -> Any:
+    """Two-way Mentor academic messaging inbox & reply console."""
+    db = database.get_db()
+    admin_id = int(g.user["id"])
+    inbox = db.execute(
+        """
+        SELECT dm.*, u.name AS sender_name, u.usn AS sender_usn, u.email AS sender_email
+        FROM direct_messages dm JOIN users u ON u.id = dm.sender_id
+        WHERE dm.recipient_id = ?
+        ORDER BY dm.created_at DESC, dm.id DESC
+        LIMIT 100
+        """,
+        (admin_id,),
+    ).fetchall()
+    sent = db.execute(
+        """
+        SELECT dm.*, u.name AS recipient_name, u.usn AS recipient_usn
+        FROM direct_messages dm JOIN users u ON u.id = dm.recipient_id
+        WHERE dm.sender_id = ?
+        ORDER BY dm.created_at DESC, dm.id DESC
+        LIMIT 100
+        """,
+        (admin_id,),
+    ).fetchall()
+    students_list = db.execute(
+        "SELECT id, name, usn FROM users WHERE role = 'STUDENT' AND is_active = 1 ORDER BY LOWER(name)"
+    ).fetchall()
+    db.execute("UPDATE direct_messages SET is_read = 1 WHERE recipient_id = ? AND is_read = 0", (admin_id,))
+    db.commit()
+    return render_template("admin/messages.html", inbox=inbox, sent=sent, students_list=students_list)
+
+
+@admin_bp.route("/messages/reply", methods=["POST"])
+@admin_required
+def reply_message() -> Any:
+    db = database.get_db()
+    raw_sid = (request.form.get("recipient_id") or "").strip()
+    subject = (request.form.get("subject") or "").strip()[:160]
+    body = (request.form.get("body") or "").strip()[:2000]
+    if not raw_sid.isdigit() or not subject or not body:
+        flash("Recipient, subject, and message body are required.", "error")
+        return redirect(url_for("admin.messages"))
+    stu = db.execute("SELECT id, name FROM users WHERE id = ? AND role = 'STUDENT'", (int(raw_sid),)).fetchone()
+    if stu is None:
+        flash("Selected student not found.", "error")
+        return redirect(url_for("admin.messages"))
+    cur = db.execute(
+        "INSERT INTO direct_messages (sender_id, recipient_id, subject, body, created_at) VALUES (?, ?, ?, ?, ?)",
+        (g.user["id"], stu["id"], subject, body, now_ist_iso()),
+    )
+    create_notification(
+        db, int(stu["id"]), "message",
+        f"Message from Mentor: {subject[:80]}",
+        body[:180],
+        dedupe_key=f"msg:{cur.lastrowid}:{stu['id']}",
+        link_url="/announcements",
+    )
+    log_audit(
+        db, g.user["id"], "ADMIN", "mentor_message_sent", "message",
+        f"Sent academic message to student id={stu['id']}.", int(cur.lastrowid), request.remote_addr,
+    )
+    db.commit()
+    flash("Reply sent to student.", "success")
+    return redirect(url_for("admin.messages"))
+
+
+@admin_bp.route("/gradebook")
+@admin_required
+def gradebook() -> Any:
+    """Enterprise Spreadsheet-style Gradebook Matrix with GPA & letter grades."""
+    db = database.get_db()
+    subj_raw = (request.args.get("subject_id") or "").strip()
+    dept = (request.args.get("department") or "").strip()
+    sem_raw = (request.args.get("semester") or "").strip()
+    section = (request.args.get("section") or "").strip()
+
+    subject_id = int(subj_raw) if subj_raw.isdigit() else None
+    semester = int(sem_raw) if sem_raw.isdigit() else None
+    data = build_gradebook_matrix(db, subject_id=subject_id, department=dept, semester=semester, section=section)
+
+    subjects_list = db.execute("SELECT id, name, code FROM academic_subjects WHERE status = 'Active' ORDER BY LOWER(name)").fetchall()
+    departments = [r[0] for r in db.execute("SELECT DISTINCT department FROM users WHERE role = 'STUDENT' AND department IS NOT NULL AND TRIM(department) != '' ORDER BY department").fetchall()]
+    sections = [r[0] for r in db.execute("SELECT DISTINCT section FROM users WHERE role = 'STUDENT' AND section IS NOT NULL AND TRIM(section) != '' ORDER BY section").fetchall()]
+    return render_template(
+        "admin/gradebook.html",
+        gb=data,
+        subjects=subjects_list,
+        departments=departments,
+        sections=sections,
+        filters={"subject_id": subj_raw, "department": dept, "semester": sem_raw, "section": section},
+    )
+
+
+@admin_bp.route("/gradebook/export-csv")
+@admin_required
+def export_gradebook_csv() -> Any:
+    """Formula-safe CSV export of the institutional Gradebook Matrix (audit logged)."""
+    db = database.get_db()
+    subj_raw = (request.args.get("subject_id") or "").strip()
+    subject_id = int(subj_raw) if subj_raw.isdigit() else None
+    data = build_gradebook_matrix(db, subject_id=subject_id)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    header = ["Student Name", "USN", "Email"] + [f"{a['subject_code']}: {a['title']} (/{a['max_marks']})" for a in data["assignments"]] + ["Obtained", "Possible", "Percentage", "Grade", "Grade Point"]
+    writer.writerow(header)
+    for row in data["rows"]:
+        st = row["student"]
+        writer.writerow(
+            [csv_safe_cell(st["name"]), csv_safe_cell(st["usn"] or ""), csv_safe_cell(st["email"])]
+            + [csv_safe_cell(c["display"]) for c in row["cells"]]
+            + [
+                csv_safe_cell(row["marks_obtained"]),
+                csv_safe_cell(row["marks_possible"]),
+                csv_safe_cell(row["pct"] if row["pct"] is not None else ""),
+                csv_safe_cell(row["letter_grade"]),
+                csv_safe_cell(row["grade_point"] if row["pct"] is not None else ""),
+            ]
+        )
+    log_audit(
+        db, g.user["id"], "ADMIN", "gradebook_csv_exported", "gradebook",
+        f"Exported gradebook CSV ({len(data['rows'])} student row(s)).", subject_id, request.remote_addr,
+    )
+    db.commit()
+    return Response(
+        buf.getvalue(),
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="gradebook_matrix.csv"'},
+    )
+
+
+@admin_bp.route("/assignments/<int:assignment_id>/similarity")
+@admin_required
+def assignment_similarity(assignment_id: int) -> Any:
+    """Offline academic integrity & submission similarity report (SHA-256 + shingle Jaccard)."""
+    db = database.get_db()
+    asg = db.execute(
+        "SELECT oa.*, s.name AS subject_name, s.code AS subject_code FROM official_assignments oa JOIN academic_subjects s ON s.id = oa.subject_id WHERE oa.id = ?",
+        (assignment_id,),
+    ).fetchone()
+    if asg is None:
+        abort(404)
+    report = build_similarity_report(db, assignment_id, current_app.config["SUBMISSIONS_FOLDER"])
+    log_audit(
+        db, g.user["id"], "ADMIN", "similarity_report_viewed", "official_assignment",
+        f"Generated offline similarity report for assignment id={assignment_id} ({report['total_checked']} submissions).",
+        assignment_id, request.remote_addr,
+    )
+    db.commit()
+    return render_template("admin/similarity.html", assignment=asg, report=report)
+
+
+@admin_bp.route("/settings", methods=["GET", "POST"])
+@admin_required
+def settings() -> Any:
+    """Institutional branding, grading scale & site-wide notice banner console."""
+    db = database.get_db()
+    if request.method == "POST":
+        updates = {
+            "institution_name": request.form.get("institution_name", ""),
+            "department_name": request.form.get("department_name", ""),
+            "academic_year": request.form.get("academic_year", ""),
+            "pass_percentage": request.form.get("pass_percentage", "40"),
+            "late_grace_minutes": request.form.get("late_grace_minutes", "0"),
+            "notice_banner": request.form.get("notice_banner", ""),
+        }
+        update_system_settings(db, updates, int(g.user["id"]))
+        log_audit(
+            db, g.user["id"], "ADMIN", "system_settings_updated", "system",
+            "Updated institutional branding/policy settings.", None, request.remote_addr,
+        )
+        db.commit()
+        flash("Institutional settings saved.", "success")
+        return redirect(url_for("admin.settings"))
+
+    current = get_system_settings(db)
+    return render_template("admin/settings.html", settings=current)
 
 
 @admin_bp.route("/legacy")

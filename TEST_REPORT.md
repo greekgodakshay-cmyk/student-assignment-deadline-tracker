@@ -1,8 +1,8 @@
-# Test Report — Student Assignment & Deadline Tracker V2.1 Enterprise
+# Test Report — Student Assignment & Deadline Tracker V3.0 Flagship Enterprise
 
 **Date**: 2027-01-02  
 **Python**: 3.11.16 (`.venv`)  
-**Result**: **74 passed, 0 failed, 0 skipped** (`pytest tests -v` in 22.99s)  
+**Result**: **80 passed, 0 failed, 0 skipped** (`pytest tests -v`)  
 **Waitress Concurrent Probe**: **20 / 20 HTTP requests succeeded in 0.214s** (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`)
 
 ---
@@ -23,6 +23,8 @@
 | V2.0 Budget Paise Math & CSV Safety (`test_v2_complete.py`) | 1 | PASSED | Exact `0.10 + 0.20 == 30` paise, INR Indian grouping formatting, formula injection prefixing |
 | V2.0 Concurrency under Load (`test_v2_complete.py`) | 1 | PASSED | 20 concurrent threads writing to SQLite WAL + `busy_timeout=10000` with zero lock errors |
 | V2.1 Enterprise Suite (`test_enterprise.py`) | 6 | PASSED | `/healthz` & `/readyz`, `X-Request-ID`/`X-Response-Time-Ms`, unconditional `session_version`, zip-bomb ratio guard, backup creation/integrity/download/RBAC/pruning, batch summary parity, bulk student CSV import/export, submissions CSV & bulk evaluation, grading stats, `.ics` export, submission receipt isolation, legacy convert validation |
+| V2.2 Hard Mode & Attack Suite (`test_hard_mode.py`) | 4 | PASSED | PDF `/Launch` exploit rejected, hardening headers, failed-login audit (no password leak), API v1 RBAC & GDPR export, weighted rubrics auto-sum + receipt breakdown, private Q&A isolation + XSS escape, extension request per-student deadline override (verified lateness!), two-way messaging, Academic Risk Index, savings goals integer paise + overdraft/IDOR/Mentor 403, SQLi & CSRF attacks |
+| V3.0 Flagship Suite (`test_v3_flagship.py`) | 2 | PASSED | Grade scale/CGPA accuracy, XML entity-expansion bomb defense, institutional settings & notice banner, Command Palette role isolation & LIKE escaping, SHA-256 exact match + Jaccard similarity report, Gradebook Matrix + CSV export, Kanban board, printable Transcript & achievement badges, idempotent recurring bills + 6-month cashflow + IDOR/Mentor 403 |
 
 ## Real Database Migration Verification
 - Backup saved **before** modifying the active DB at: `%USERPROFILE%\OneDrive\Documents\Student_Assignment_Tracker_BACKUP_v1`

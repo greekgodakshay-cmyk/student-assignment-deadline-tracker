@@ -231,6 +231,8 @@ CREATE TABLE IF NOT EXISTS assignment_recipients (
         'Assigned', 'In Progress', 'Submitted', 'Under Review',
         'Evaluated', 'Returned for Revision', 'Resubmitted'
     )),
+    custom_deadline_date DATE,
+    custom_deadline_time TEXT,
     assigned_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (assignment_id) REFERENCES official_assignments (id) ON DELETE CASCADE,
@@ -348,6 +350,108 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 
 -- ---------------------------------------------------------------------
+-- V2.2 Hard Mode Enterprise Tables: Rubrics, Q&A, Extensions & Savings Goals
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS assignment_rubrics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    assignment_id INTEGER NOT NULL,
+    criterion_name TEXT NOT NULL,
+    description TEXT,
+    max_points REAL NOT NULL CHECK (max_points > 0 AND max_points <= 1000),
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (assignment_id) REFERENCES official_assignments (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS submission_rubric_scores (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    submission_id INTEGER NOT NULL,
+    rubric_id INTEGER NOT NULL,
+    score REAL NOT NULL CHECK (score >= 0),
+    comment TEXT,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (submission_id) REFERENCES submissions (id) ON DELETE CASCADE,
+    FOREIGN KEY (rubric_id) REFERENCES assignment_rubrics (id) ON DELETE CASCADE,
+    UNIQUE (submission_id, rubric_id)
+);
+
+CREATE TABLE IF NOT EXISTS assignment_comments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    assignment_id INTEGER NOT NULL,
+    author_id INTEGER NOT NULL,
+    author_role TEXT NOT NULL CHECK (author_role IN ('ADMIN', 'STUDENT')),
+    parent_id INTEGER,
+    body TEXT NOT NULL,
+    is_private INTEGER NOT NULL DEFAULT 0 CHECK (is_private IN (0, 1)),
+    private_student_id INTEGER,
+    is_pinned INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned IN (0, 1)),
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (assignment_id) REFERENCES official_assignments (id) ON DELETE CASCADE,
+    FOREIGN KEY (author_id) REFERENCES users (id) ON DELETE CASCADE,
+    FOREIGN KEY (parent_id) REFERENCES assignment_comments (id) ON DELETE CASCADE,
+    FOREIGN KEY (private_student_id) REFERENCES users (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS extension_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    assignment_id INTEGER NOT NULL,
+    student_id INTEGER NOT NULL,
+    requested_date DATE NOT NULL,
+    requested_time TEXT NOT NULL DEFAULT '23:59',
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending', 'Approved', 'Rejected')),
+    granted_date DATE,
+    granted_time TEXT,
+    mentor_note TEXT,
+    reviewed_by INTEGER,
+    reviewed_at DATETIME,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (assignment_id) REFERENCES official_assignments (id) ON DELETE CASCADE,
+    FOREIGN KEY (student_id) REFERENCES users (id) ON DELETE CASCADE,
+    FOREIGN KEY (reviewed_by) REFERENCES users (id) ON DELETE SET NULL
+);
+
+-- Student-only personal savings goals (integer paise; invisible to Mentor/Admin)
+CREATE TABLE IF NOT EXISTS budget_goals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    target_paise INTEGER NOT NULL CHECK (target_paise > 0),
+    saved_paise INTEGER NOT NULL DEFAULT 0 CHECK (saved_paise >= 0),
+    target_date DATE,
+    status TEXT NOT NULL DEFAULT 'Active' CHECK (status IN ('Active', 'Completed')),
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+);
+
+-- ---------------------------------------------------------------------
+-- V3.0 Flagship Tables: Institutional Settings & Recurring Budget Bills
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS system_settings (
+    setting_key TEXT PRIMARY KEY,
+    setting_value TEXT NOT NULL DEFAULT '',
+    updated_by INTEGER,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (updated_by) REFERENCES users (id) ON DELETE SET NULL
+);
+
+-- Student-only recurring monthly bills (integer paise; invisible to Mentor/Admin)
+CREATE TABLE IF NOT EXISTS budget_recurring_bills (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,
+    amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+    due_day INTEGER NOT NULL CHECK (due_day >= 1 AND due_day <= 28),
+    last_logged_month TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+);
+
+-- ---------------------------------------------------------------------
 -- Indexes for fast queries under concurrent institutional traffic
 -- ---------------------------------------------------------------------
 CREATE INDEX IF NOT EXISTS idx_assignments_user_due_date ON assignments (user_id, due_date);
@@ -372,3 +476,10 @@ CREATE INDEX IF NOT EXISTS idx_announcement_recipients_user ON announcement_reci
 CREATE INDEX IF NOT EXISTS idx_direct_messages_recipient ON direct_messages (recipient_id, is_read, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_financial_tx_user_date ON financial_transactions (user_id, tx_date DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs (created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_rubrics_assignment ON assignment_rubrics (assignment_id, sort_order, id);
+CREATE INDEX IF NOT EXISTS idx_rubric_scores_sub ON submission_rubric_scores (submission_id);
+CREATE INDEX IF NOT EXISTS idx_comments_assignment ON assignment_comments (assignment_id, is_pinned DESC, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_ext_req_status ON extension_requests (status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ext_req_student_asg ON extension_requests (student_id, assignment_id, status);
+CREATE INDEX IF NOT EXISTS idx_budget_goals_user ON budget_goals (user_id, status, id DESC);
+CREATE INDEX IF NOT EXISTS idx_budget_bills_user ON budget_recurring_bills (user_id, is_active, due_day);

@@ -35,6 +35,7 @@ from pdf_report import generate_assignment_report_pdf
 from security import (
     apply_security_headers,
     check_password_strength,
+    escape_like,
     hash_password,
     normalize_email,
     rate_limiter,
@@ -61,7 +62,8 @@ from services import (
     sync_recurring_assignments,
 )
 from time_utils import format_ist_display, now_ist_iso, today_ist
-from v2_services import get_student_official_summary, log_audit
+from v2_services import build_mentor_dashboard_data, get_student_official_summary, log_audit
+from v3_services import get_system_settings
 
 ALLOWED_PRIORITIES = ("Low", "Medium", "High")
 ALLOWED_STATUSES = ("Pending", "In Progress", "Completed")
@@ -170,6 +172,8 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                     ).fetchone()["cnt"]
                 )
 
+        db_ctx = database.get_db()
+        sys_settings = get_system_settings(db_ctx)
         return {
             "csrf_token": get_csrf_token,
             "current_user": user,
@@ -182,6 +186,8 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
             "unread_notification_count": unread_count,
             "unread_announcement_count": unread_announcements,
             "auth_label": app.config["AUTH_LABEL"],
+            "app_version": app.config.get("APP_VERSION", "3.0.0"),
+            "system_settings": sys_settings,
         }
 
     @app.after_request
@@ -660,6 +666,107 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
         )
 
     # ------------------------------------------------------------------
+    # Read-Only Session-Authenticated API v1 (strictly RBAC-scoped)
+    # ------------------------------------------------------------------
+    @app.route("/api/v1/student/summary")
+    def api_student_summary() -> Any:
+        if g.user is None:
+            return jsonify({"error": "Authentication required."}), 401
+        if (g.user["role"] or "STUDENT").upper() != "STUDENT":
+            return jsonify({"error": "Student access required."}), 403
+        db = database.get_db()
+        uid = int(g.user["id"])
+        summary = get_student_official_summary(db, uid)
+        return jsonify({
+            "version": app.config.get("APP_VERSION", "2.2.0"),
+            "student_id": uid,
+            "summary": summary,
+        }), 200
+
+    @app.route("/api/v1/admin/overview")
+    def api_admin_overview() -> Any:
+        if g.user is None:
+            return jsonify({"error": "Authentication required."}), 401
+        if (g.user["role"] or "STUDENT").upper() != "ADMIN":
+            return jsonify({"error": "Administrator access required."}), 403
+        db = database.get_db()
+        data = build_mentor_dashboard_data(db)
+        return jsonify({
+            "version": app.config.get("APP_VERSION", "3.0.0"),
+            "cards": data["cards"],
+            "attention_count": len(data["attention_students"]),
+            "subject_count": len(data["subject_overview"]),
+        }), 200
+
+    @app.route("/api/v1/command-search")
+    def api_command_search() -> Any:
+        """Role-scoped live JSON endpoint powering the Ctrl+K Command Palette."""
+        if g.user is None:
+            return jsonify({"error": "Authentication required."}), 401
+        q = (request.args.get("q") or "").strip()[:80]
+        like = f"%{escape_like(q)}%"
+        db = database.get_db()
+        uid = int(g.user["id"])
+        role = (g.user["role"] or "STUDENT").upper()
+        items: list[dict[str, str]] = []
+
+        if role == "ADMIN":
+            nav = [
+                ("Dashboard", "Mentor Command Center", url_for("admin.dashboard"), "Page"),
+                ("Students", "Directory, Bulk CSV Import/Export", url_for("admin.students"), "Page"),
+                ("Gradebook", "Marks Matrix & Letter Grades", url_for("admin.gradebook"), "Page"),
+                ("Subjects", "Official Subjects & Enrollment", url_for("admin.subjects"), "Page"),
+                ("Assignments", "Published & Draft Coursework", url_for("admin.assignments"), "Page"),
+                ("Create Assignment", "New official coursework", url_for("admin.create_assignment"), "Action"),
+                ("Submissions", "Evaluation Queue & Bulk Review", url_for("admin.submissions"), "Page"),
+                ("Extension Requests", "Individual deadline overrides", url_for("admin.extension_requests"), "Page"),
+                ("Messages Inbox", "Two-way student messages", url_for("admin.messages"), "Page"),
+                ("Announcements", "Targeted class notices", url_for("admin.announcements"), "Page"),
+                ("Analytics & Risk Radar", "At-risk early warnings", url_for("admin.analytics"), "Page"),
+                ("Audit Log", "Security event history", url_for("admin.audit_logs"), "Page"),
+                ("System Health & Backups", "WAL backups & telemetry", url_for("admin.system_health"), "Page"),
+                ("Institutional Settings", "Branding & grading policy", url_for("admin.settings"), "Page"),
+            ]
+            for title, sub, href, kind in nav:
+                if not q or q.lower() in (title + " " + sub).lower():
+                    items.append({"title": title, "subtitle": sub, "url": href, "kind": kind})
+            if q:
+                for st in db.execute(
+                    "SELECT id, name, usn FROM users WHERE role = 'STUDENT' AND (name LIKE ? ESCAPE '\\' OR COALESCE(usn,'') LIKE ? ESCAPE '\\' OR email LIKE ? ESCAPE '\\') LIMIT 6",
+                    (like, like, like),
+                ).fetchall():
+                    items.append({"title": st["name"], "subtitle": st["usn"] or "Student", "url": url_for("admin.student_detail", student_id=st["id"]), "kind": "Student"})
+                for a in db.execute(
+                    "SELECT oa.id, oa.title, s.code FROM official_assignments oa JOIN academic_subjects s ON s.id = oa.subject_id WHERE oa.title LIKE ? ESCAPE '\\' LIMIT 6",
+                    (like,),
+                ).fetchall():
+                    items.append({"title": a["title"], "subtitle": a["code"], "url": url_for("admin.assignment_detail", assignment_id=a["id"]), "kind": "Assignment"})
+        else:
+            nav = [
+                ("Dashboard", "Student Home & Radar", url_for("dashboard"), "Page"),
+                ("My Assignments", "Official Coursework", url_for("student_v2.my_assignments"), "Page"),
+                ("Assignment Board", "Kanban status view", url_for("student_v2.assignment_board"), "Page"),
+                ("My Transcript", "CGPA, Letter Grades & Badges", url_for("student_v2.my_transcript"), "Page"),
+                ("My Subjects", "Enrolled courses", url_for("student_v2.my_subjects"), "Page"),
+                ("Announcements & Mentor Chat", "Notices & direct messages", url_for("student_v2.announcements"), "Page"),
+                ("Personal Tasks", "Private workspace", url_for("assignments"), "Page"),
+                ("Calendar", "Deadlines overview", url_for("calendar_view"), "Page"),
+                ("Focus Timer", "Pomodoro study tracker", url_for("focus_timer"), "Page"),
+                ("Personal Budget", "Private INR wallet & goals", url_for("budget.index"), "Private"),
+                ("My Profile", "Identity & data export", url_for("student_v2.profile"), "Page"),
+            ]
+            for title, sub, href, kind in nav:
+                if not q or q.lower() in (title + " " + sub).lower():
+                    items.append({"title": title, "subtitle": sub, "url": href, "kind": kind})
+            if q:
+                for a in db.execute(
+                    "SELECT oa.id, oa.title, s.code FROM assignment_recipients ar JOIN official_assignments oa ON oa.id = ar.assignment_id JOIN academic_subjects s ON s.id = oa.subject_id WHERE ar.student_id = ? AND oa.status = 'Published' AND oa.title LIKE ? ESCAPE '\\' LIMIT 6",
+                    (uid, like),
+                ).fetchall():
+                    items.append({"title": a["title"], "subtitle": a["code"], "url": url_for("student_v2.my_assignment_detail", assignment_id=a["id"]), "kind": "Assignment"})
+        return jsonify({"items": items[:18]}), 200
+
+    # ------------------------------------------------------------------
     # Authentication routes
     # ------------------------------------------------------------------
     @app.route("/")
@@ -868,6 +975,13 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                 try:
                     lock_dt = datetime.fromisoformat(str(user["locked_until"]))
                     if datetime.now() < lock_dt:
+                        log_audit(
+                            db, int(user["id"]), (user["role"] or "STUDENT").upper(),
+                            "login_locked", "user",
+                            f"Blocked login attempt on temporarily locked account id={user['id']}.",
+                            int(user["id"]), request.remote_addr,
+                        )
+                        db.commit()
                         flash("Too many failed login attempts. Account temporarily locked for 15 minutes.", "error")
                         return render_template("login.html", form_data=form_data), 429
                 except ValueError:
@@ -882,6 +996,12 @@ def create_app(test_config: Optional[dict[str, Any]] = None) -> Flask:
                 db.execute(
                     "UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE id = ?",
                     (fails, locked_until, user["id"]),
+                )
+                log_audit(
+                    db, int(user["id"]), (user["role"] or "STUDENT").upper(),
+                    "login_locked" if locked_until else "login_failed", "user",
+                    f"Failed login attempt #{fails} for account id={user['id']}" + (" (locked 15m)." if locked_until else "."),
+                    int(user["id"]), request.remote_addr,
                 )
                 db.commit()
                 flash("Invalid email or password.", "error")

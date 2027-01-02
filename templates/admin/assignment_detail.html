@@ -13,6 +13,7 @@
         <form action="{{ url_for('admin.publish_assignment', assignment_id=assignment.id) }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="btn btn-primary btn-sm">Publish Now</button></form>
         {% endif %}
         <a href="{{ url_for('admin.edit_assignment', assignment_id=assignment.id) }}" class="btn btn-outline btn-sm">Edit</a>
+        <a href="{{ url_for('admin.assignment_similarity', assignment_id=assignment.id) }}" class="btn btn-outline btn-sm">Integrity Check</a>
         <a href="{{ url_for('admin.export_assignment_csv', assignment_id=assignment.id) }}" class="btn btn-outline btn-sm">Export CSV</a>
         <form action="{{ url_for('admin.duplicate_assignment', assignment_id=assignment.id) }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="btn btn-outline btn-sm">Duplicate</button></form>
         <form action="{{ url_for('admin.archive_assignment', assignment_id=assignment.id) }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="btn btn-outline btn-sm">{{ 'Restore' if assignment.status == 'Archived' else 'Archive' }}</button></form>
@@ -80,6 +81,7 @@
                         <td>
                             <a href="{{ url_for('admin.student_detail', student_id=r.student_id) }}" class="table-title-link">{{ r.name }}</a>
                             <div class="muted small-text">{{ r.usn or r.email }}</div>
+                            {% if r.custom_deadline_date %}<div class="small-text"><span class="badge badge-eval-under-review">Ext: {{ r.custom_deadline_date }} {{ r.custom_deadline_time }}</span></div>{% endif %}
                         </td>
                         <td><span class="badge {{ 'badge-overdue' if r.is_overdue else 'badge-status-in-progress' }}">{{ 'Overdue' if r.is_overdue else r.progress_status }}</span></td>
                         <td>
@@ -100,7 +102,19 @@
                                         <option value="{{ st }}" {% if r.submission.evaluation_status == st %}selected{% endif %}>{{ st }}</option>
                                     {% endfor %}
                                 </select>
-                                <input type="number" name="marks" step="0.5" min="0" max="{{ assignment.max_marks }}" value="{{ r.submission.marks if r.submission.marks is not none else '' }}" placeholder="Marks" class="w-80">
+                                {% if rubrics %}
+                                    <div class="rubric-inline-grid">
+                                        {% for rb in rubrics %}
+                                            {% set existing_sc = r.rubric_scores.get(rb.id) %}
+                                            <label class="small-text">
+                                                {{ rb.criterion_name }} (/{{ rb.max_points }})
+                                                <input type="number" name="rubric_score_{{ rb.id }}" step="0.5" min="0" max="{{ rb.max_points }}" value="{{ existing_sc.score if existing_sc else '' }}" class="w-80">
+                                            </label>
+                                        {% endfor %}
+                                    </div>
+                                {% else %}
+                                    <input type="number" name="marks" step="0.5" min="0" max="{{ assignment.max_marks }}" value="{{ r.submission.marks if r.submission.marks is not none else '' }}" placeholder="Marks" class="w-80">
+                                {% endif %}
                                 <input type="text" name="feedback" value="{{ r.submission.feedback or '' }}" placeholder="Feedback...">
                                 <button type="submit" class="btn btn-primary btn-sm">Save</button>
                             </form>
@@ -115,4 +129,81 @@
         <p class="empty-state">No students allocated yet. Enroll students in {{ assignment.subject_name }} and publish.</p>
     {% endif %}
 </section>
+
+<div class="dashboard-split">
+    <section class="card section-card">
+        <div class="section-head">
+            <h2>Grading Rubric</h2>
+            <span class="count-pill tabular-num">{{ rubric_total }} / {{ assignment.max_marks }} pts</span>
+        </div>
+        {% if rubrics %}
+            <ul class="compact-list">
+                {% for rb in rubrics %}
+                <li class="attention-row">
+                    <div>
+                        <strong>{{ rb.criterion_name }}</strong> <span class="subject-code-tag tabular-num">{{ rb.max_points }} pts</span>
+                        {% if rb.description %}<div class="muted small-text">{{ rb.description }}</div>{% endif %}
+                    </div>
+                    <form action="{{ url_for('admin.delete_rubric_criterion', assignment_id=assignment.id, rubric_id=rb.id) }}" method="post">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn btn-outline btn-sm">Remove</button>
+                    </form>
+                </li>
+                {% endfor %}
+            </ul>
+        {% else %}
+            <p class="muted small-text">No rubric criteria defined yet. Add criteria below for auto-summed criterion scoring.</p>
+        {% endif %}
+        <hr class="soft-divider">
+        <form action="{{ url_for('admin.add_rubric_criterion', assignment_id=assignment.id) }}" method="post" class="stack-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="form-grid-2">
+                <input type="text" name="criterion_name" placeholder="Criterion (e.g., Correctness)" required maxlength="120">
+                <input type="number" name="max_points" step="0.5" min="0.5" max="1000" placeholder="Max points" required>
+            </div>
+            <input type="text" name="description" placeholder="Evaluation guideline (optional)" maxlength="400">
+            <button type="submit" class="btn btn-primary btn-sm">+ Add Criterion</button>
+        </form>
+    </section>
+
+    <section class="card section-card">
+        <h2>Assignment Q&amp;A &amp; Clarifications</h2>
+        {% if comments %}
+            <div class="announcement-list">
+                {% for c in comments %}
+                <article class="announcement-item {% if c.is_pinned %}is-pinned{% endif %}">
+                    <div class="section-head">
+                        <div class="small-text">
+                            <strong>{{ c.author_name }}</strong> <span class="subject-code-tag">{{ c.author_role }}</span>
+                            {% if c.is_private %}<span class="badge badge-eval-under-review">Private: {{ c.private_student_name or 'Student' }}</span>{% endif %}
+                            {% if c.is_pinned %}<span class="badge badge-priority-medium">Pinned</span>{% endif %}
+                        </div>
+                        <div class="page-actions">
+                            <form action="{{ url_for('admin.toggle_pin_comment', assignment_id=assignment.id, comment_id=c.id) }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="btn btn-outline btn-sm">{{ 'Unpin' if c.is_pinned else 'Pin' }}</button></form>
+                            <form action="{{ url_for('admin.delete_assignment_comment', assignment_id=assignment.id, comment_id=c.id) }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="btn btn-outline btn-sm">Delete</button></form>
+                        </div>
+                    </div>
+                    <p>{{ c.body }}</p>
+                    <div class="muted small-text">{{ c.created_at }}</div>
+                </article>
+                {% endfor %}
+            </div>
+        {% else %}
+            <p class="muted small-text">No questions or clarifications posted yet.</p>
+        {% endif %}
+        <hr class="soft-divider">
+        <form action="{{ url_for('admin.post_assignment_comment', assignment_id=assignment.id) }}" method="post" class="stack-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <textarea name="body" rows="2" placeholder="Post a clarification or reply..." required maxlength="2000"></textarea>
+            <div class="filter-bar">
+                <select name="private_student_id">
+                    <option value="">Visible to whole class</option>
+                    {% for r in recipients %}<option value="{{ r.student_id }}">Private reply to {{ r.name }}</option>{% endfor %}
+                </select>
+                <label class="check-row"><input type="checkbox" name="is_pinned" value="1"> Pin note</label>
+                <button type="submit" class="btn btn-primary btn-sm">Post</button>
+            </div>
+        </form>
+    </section>
+</div>
 {% endblock %}
